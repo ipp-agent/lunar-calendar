@@ -81,21 +81,20 @@ jobs:
           # 当前组织签名证书（v2.9 起）；换 keystore 必须同步更新，否则发布直接失败
           EXPECTED_CERT_SHA256: "0cba017777ad069b15b59f4f291951d335191555b839348c737328067b95e766"
         run: |
+          APK=app/build/outputs/apk/release/app-release.apk
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n1)
-          if [ -z "$APKSIGNER" ]; then
-            echo "::error::apksigner not found"
-            exit 1
-          fi
-          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk | tee /tmp/certs.txt
-          CERT=$(awk -F': ' '/certificate SHA-256 digest/ {print $2; exit}' /tmp/certs.txt | tr -d ':' | tr 'A-F' 'a-f')
-          if [ -z "$CERT" ]; then
-            echo "::error::Release APK is not signed"
-            exit 1
-          fi
+          [ -n "$APKSIGNER" ] || { echo "::error::apksigner not found"; exit 1; }
+          # 只从 SHA-256 digest 行抠 64 位连续十六进制：兼容 apksigner 各版本的输出格式
+          # （35.x 是 "Signer #1 ...: <hash>"，37.x 变成 "V2 Signer: ...: <hash>"，旧 awk 会取错字段）
+          CERT=$("$APKSIGNER" verify --print-certs "$APK" 2>/dev/null \
+            | grep -i 'SHA-256 digest' | head -1 | tr -d ':' \
+            | grep -oiE '[0-9a-f]{64}' | head -1 | tr 'A-F' 'a-f' || true)
+          if [ -z "$CERT" ]; then echo "::error::Release APK is not signed"; exit 1; fi
           if [ "$CERT" != "$EXPECTED_CERT_SHA256" ]; then
-            echo "::error::Signing certificate changed: $CERT"
+            echo "::error::Signing certificate changed: $CERT (expected $EXPECTED_CERT_SHA256)"
             exit 1
           fi
+          echo "Signing certificate OK: $CERT"
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
