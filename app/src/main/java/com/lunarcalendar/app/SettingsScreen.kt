@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -164,6 +165,7 @@ private fun ReliabilityCard(permissionTick: Int) {
         context.getSystemService(PowerManager::class.java)
             .isIgnoringBatteryOptimizations(context.packageName)
     }
+    var batteryAck by remember { mutableStateOf(AppSettings.batteryOptimizationAck(context)) }
 
     Card(
         Modifier.fillMaxWidth(),
@@ -187,7 +189,30 @@ private fun ReliabilityCard(permissionTick: Int) {
             )
             PermissionRow("通知权限", notificationsOn) { openAppNotificationSettings(context) }
             PermissionRow("精确闹钟", exactAlarmOn) { openExactAlarmSettings(context) }
-            PermissionRow("忽略电池优化", batteryFree) { openBatterySettings(context) }
+            PermissionRow(
+                "忽略电池优化",
+                batteryFree || batteryAck,
+                statusText = when {
+                    batteryFree -> "已允许"
+                    batteryAck -> "已手动确认"
+                    else -> "去开启"
+                }
+            ) { openBatterySettings(context) }
+            if (!batteryFree && !batteryAck) {
+                TextButton(
+                    onClick = {
+                        batteryAck = true
+                        AppSettings.setBatteryOptimizationAck(context, true)
+                    },
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    Text(
+                        "厂商系统未同步？如果已在系统设置中关闭，点此标记",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
             HorizontalDivider(
                 Modifier.padding(vertical = 6.dp),
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
@@ -496,7 +521,12 @@ private fun WidgetSettingsCard() {
 }
 
 @Composable
-private fun PermissionRow(title: String, granted: Boolean, onClick: () -> Unit) {
+private fun PermissionRow(
+    title: String,
+    granted: Boolean,
+    statusText: String? = null,
+    onClick: () -> Unit
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -510,7 +540,7 @@ private fun PermissionRow(title: String, granted: Boolean, onClick: () -> Unit) 
             modifier = Modifier.weight(1f)
         )
         Text(
-            text = if (granted) "已允许" else "去开启",
+            text = statusText ?: if (granted) "已允许" else "去开启",
             style = MaterialTheme.typography.labelMedium,
             color = if (granted) Color(0xFF2E7D32) else MaterialTheme.colorScheme.primary
         )
@@ -534,7 +564,15 @@ private fun openExactAlarmSettings(context: Context) {
 }
 
 private fun openBatterySettings(context: Context) {
-    val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { context.startActivity(intent) }
+    // 优先直接弹出本应用的「不限制电池使用」确认框；
+    // 部分系统没有这个入口时再退回到电池优化列表。
+    val direct = Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.parse("package:${context.packageName}")
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (runCatching { context.startActivity(direct) }.isFailure) {
+        val list = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(list) }
+    }
 }

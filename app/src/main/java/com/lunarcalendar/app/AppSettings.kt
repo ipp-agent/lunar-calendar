@@ -13,6 +13,7 @@ object AppSettings {
     private const val KEY_WEEK_START = "week_start"
     private const val KEY_ACCENT = "accent"
     private const val KEY_TODO_WIDGET_SHOW_DONE = "todo_widget_show_done"
+    private const val KEY_BATTERY_ACK = "battery_optimization_ack"
 
     /** 待办小组件是否同时显示已完成条目（默认只显示未完成）。 */
     fun todoWidgetShowDone(context: Context): Boolean =
@@ -59,6 +60,22 @@ object AppSettings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_EXCLUDE_FROM_RECENTS, value)
+            .apply()
+    }
+
+    /**
+     * 部分厂商系统（MIUI / HyperOS 等）不会把「省电策略：无限制」同步到
+     * 标准电池白名单，导致 isIgnoringBatteryOptimizations 始终返回 false。
+     * 允许用户手动确认一次，避免设置页一直提示「去开启」。
+     */
+    fun batteryOptimizationAck(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BATTERY_ACK, false)
+
+    fun setBatteryOptimizationAck(context: Context, value: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_BATTERY_ACK, value)
             .apply()
     }
 

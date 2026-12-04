@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 
 const val EXTRA_TODO_ID = "todo_id"
 
@@ -25,9 +27,20 @@ object TodoScheduler {
             alarmManager.cancel(snoozePendingIntent(context, todo.id))
             return
         }
-        val triggerAt = todo.dueAt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        if (triggerAt <= System.currentTimeMillis()) return
-        setAlarm(alarmManager, triggerAt, pendingIntent(context, todo.id))
+        val now = LocalDateTime.now()
+        if (todo.dueAt.isAfter(now)) {
+            val triggerAt = todo.dueAt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            setAlarm(alarmManager, triggerAt, pendingIntent(context, todo.id))
+        } else if (todo.dueAt.toLocalDate() == now.toLocalDate() &&
+            !DeliveryLog.isTodoDelivered(context, todo.id, todo.dueAt)
+        ) {
+            // 当天已过点但没提醒过：立即补发，避免开机/被系统清理后直接漏掉
+            setAlarm(
+                alarmManager,
+                ZonedDateTime.now().plusSeconds(1).toInstant().toEpochMilli(),
+                pendingIntent(context, todo.id)
+            )
+        }
     }
 
     fun cancel(context: Context, todoId: String) {

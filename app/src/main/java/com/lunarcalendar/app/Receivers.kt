@@ -11,10 +11,12 @@ class ReminderReceiver : BroadcastReceiver() {
         val event = EventRepository.load(context).firstOrNull { it.id == eventId } ?: return
         if (!event.enabled) return
 
+        val advanceDays = intent.getIntExtra(EXTRA_ADVANCE_DAYS, 0)
         val targetDate = intent.getStringExtra(EXTRA_TARGET_DATE)
             ?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
-            ?: java.time.LocalDate.now().plusDays(intent.getIntExtra(EXTRA_ADVANCE_DAYS, 0).toLong())
+            ?: java.time.LocalDate.now().plusDays(advanceDays.toLong())
         Notifications.showReminder(context, event, targetDate)
+        DeliveryLog.markEvent(context, eventId, targetDate, advanceDays)
 
         // 无条件尝试续排：重复日程从 1 分钟后找到下一次；
         // 一次性事件时间已过去，schedule() 自然不会再设新闹钟。
@@ -29,6 +31,7 @@ class TodoReminderReceiver : BroadcastReceiver() {
         val todo = TodoRepository.load(context).firstOrNull { it.id == todoId } ?: return
         if (todo.done) return
         Notifications.showTodo(context, todo)
+        todo.dueAt?.let { DeliveryLog.markTodo(context, todoId, it) }
         com.lunarcalendar.app.ui.widget.TodoWidgetProvider.forceRefreshAll(context)
     }
 }

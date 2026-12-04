@@ -48,20 +48,64 @@ object ReminderScheduler {
             return
         }
 
-        val trigger = Occurrences.nextTrigger(event, from) ?: return
-        if (trigger.isAfter(ZonedDateTime.now())) {
-            setAlarm(alarmManager, trigger.toInstant().toEpochMilli(), pendingIntent(context, event.id, SLOT_MAIN))
-        }
-
-        event.advanceReminders.forEach { reminder ->
-            val advanceTrigger = Occurrences.nextAdvanceTrigger(event, reminder, from) ?: return@forEach
-            if (!advanceTrigger.isAfter(ZonedDateTime.now())) return@forEach
+        val now = ZonedDateTime.now()
+        val trigger = Occurrences.nextTrigger(event, from)
+        if (trigger != null && trigger.isAfter(now)) {
             setAlarm(
                 alarmManager,
-                advanceTrigger.toInstant().toEpochMilli(),
-                pendingIntent(context, event.id, reminder.daysBefore)
+                trigger.toInstant().toEpochMilli(),
+                pendingIntent(context, event.id, SLOT_MAIN, trigger.toLocalDate())
             )
         }
+        // 即使下一次提醒已经排好，也要检查今天这一场是否漏发：
+        // 例如关机 / 被系统清理 / 刚好在触发瞬间重建闹钟，nextTrigger 会直接跳到下一年。
+        catchUp(context, alarmManager, event, SLOT_MAIN, Occurrences.previousTrigger(event, now), now)
+
+        event.advanceReminders.forEach { reminder ->
+            val advanceTrigger = Occurrences.nextAdvanceTrigger(event, reminder, from)
+            if (advanceTrigger != null && advanceTrigger.isAfter(now)) {
+                setAlarm(
+                    alarmManager,
+                    advanceTrigger.toInstant().toEpochMilli(),
+                    pendingIntent(
+                        context,
+                        event.id,
+                        reminder.daysBefore,
+                        advanceTrigger.toLocalDate().plusDays(reminder.daysBefore.toLong())
+                    )
+                )
+            }
+            catchUp(
+                context,
+                alarmManager,
+                event,
+                reminder.daysBefore,
+                Occurrences.previousAdvanceTrigger(event, reminder, now),
+                now
+            )
+        }
+    }
+
+    /**
+     * 补发今天已经到点、但没有真正显示过通知的提醒。
+     * 只补当天，避免第二天再弹昨天的旧提醒；是否发过由 [DeliveryLog] 判断。
+     */
+    private fun catchUp(
+        context: Context,
+        alarmManager: AlarmManager,
+        event: CalEvent,
+        slot: Int,
+        trigger: ZonedDateTime?,
+        now: ZonedDateTime
+    ) {
+        if (trigger == null || trigger.toLocalDate() != now.toLocalDate()) return
+        val targetDate = trigger.toLocalDate().plusDays(slot.toLong())
+        if (DeliveryLog.isEventDelivered(context, event.id, targetDate, slot)) return
+        setAlarm(
+            alarmManager,
+            now.plusSeconds(1).toInstant().toEpochMilli(),
+            pendingIntent(context, event.id, slot, targetDate)
+        )
     }
 
     fun cancel(context: Context, eventId: String) {
@@ -132,7 +176,12 @@ object ReminderScheduler {
     /**
      * @param slot 0 = 当天主提醒，1~7 = 提前 N 天提醒。
      */
-    private fun pendingIntent(context: Context, eventId: String, slot: Int): PendingIntent {
+    private fun pendingIntent(
+        context: Context,
+        eventId: String,
+        slot: Int,
+        targetDate: LocalDate? = null
+    ): PendingIntent {
         // 用 data 字段带上事件 id，使不同事件即使 requestCode（hashCode）碰撞、
         // 也会被系统视为不同的 PendingIntent，避免一个闹钟覆盖另一个。
         val uri = if (slot == SLOT_MAIN) {
@@ -144,6 +193,8 @@ object ReminderScheduler {
             data = Uri.parse(uri)
             putExtra(EXTRA_EVENT_ID, eventId)
             if (slot != SLOT_MAIN) putExtra(EXTRA_ADVANCE_DAYS, slot)
+            // 固定目标日期，避免闹钟跨过午夜才送达时提示里的日期漂移
+            targetDate?.let { putExtra(EXTRA_TARGET_DATE, it.toString()) }
         }
         return PendingIntent.getBroadcast(
             context,

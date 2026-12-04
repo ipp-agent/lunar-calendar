@@ -58,9 +58,32 @@ object Occurrences {
         from: ZonedDateTime = ZonedDateTime.now()
     ): ZonedDateTime? {
         if (!event.enabled) return null
+        return advanceDates(event, from)
+            .map { atTime(it, reminder.timeMinutes, from.zone).minusDays(reminder.daysBefore.toLong()) }
+            .filter { it.isAfter(from) }
+            .minOrNull()
+    }
+
+    /**
+     * 某条「提前提醒」最近一次已经到点的触发时间。
+     * 用于 App 重新打开 / 开机后补发今天错过的提醒。
+     */
+    fun previousAdvanceTrigger(
+        event: CalEvent,
+        reminder: AdvanceReminder,
+        from: ZonedDateTime = ZonedDateTime.now()
+    ): ZonedDateTime? {
+        if (!event.enabled) return null
+        return advanceDates(event, from)
+            .map { atTime(it, reminder.timeMinutes, from.zone).minusDays(reminder.daysBefore.toLong()) }
+            .filter { !it.isAfter(from) }
+            .maxOrNull()
+    }
+
+    private fun advanceDates(event: CalEvent, from: ZonedDateTime): List<LocalDate> {
         val year = from.toLocalDate().year
         val rule = event.repeat
-        val dates = if (rule != null && event.type == EventType.ONCE) {
+        return if (rule != null && event.type == EventType.ONCE) {
             (year - 1..year + 9).flatMap { datesIn(event, it) }
         } else when (event.type) {
             EventType.ONCE -> event.anchorDate()?.let { listOf(it) } ?: emptyList()
@@ -75,10 +98,56 @@ object Occurrences {
                     .mapNotNull { LunarUtils.solarFromLunar(it, event.month, event.day) }
             }
         }
-        return dates
-            .map { atTime(it, reminder.timeMinutes, from.zone).minusDays(reminder.daysBefore.toLong()) }
-            .filter { it.isAfter(from) }
-            .minOrNull()
+    }
+
+    /**
+     * 最近一次已经到点的主提醒时间。
+     * 与 [nextTrigger] 相反：如果今天的提醒时间刚过，它会返回今天这一场，
+     * 让调度器可以判断是否需要补发，而不是直接跳到下一年。
+     */
+    fun previousTrigger(
+        event: CalEvent,
+        from: ZonedDateTime = ZonedDateTime.now()
+    ): ZonedDateTime? {
+        if (!event.enabled) return null
+        val zone = from.zone
+        val rule = event.repeat
+        if (rule != null && event.type == EventType.ONCE) {
+            val base = event.anchorDate() ?: return null
+            var index = repeatIndexOnOrAfter(base, rule, from.toLocalDate())
+            var guard = 0
+            while (guard < 8) {
+                if (index < 0) return null
+                val at = atTime(repeatOccurrence(base, rule, index), event.timeMinutes, zone)
+                if (!at.isAfter(from)) return at
+                index--
+                guard++
+            }
+            return null
+        }
+        return when (event.type) {
+            EventType.ONCE -> event.anchorDate()
+                ?.let { atTime(it, event.timeMinutes, zone) }
+                ?.takeIf { !it.isAfter(from) }
+
+            EventType.YEARLY_SOLAR,
+            EventType.ANNIVERSARY -> {
+                var date = safeSolarDate(from.year, event.month, event.day)
+                if (atTime(date, event.timeMinutes, zone).isAfter(from)) {
+                    date = safeSolarDate(from.year - 1, event.month, event.day)
+                }
+                atTime(date, event.timeMinutes, zone)
+            }
+
+            EventType.YEARLY_LUNAR -> {
+                val lunarYear = LunarUtils.info(from.toLocalDate()).lunarYear
+                var date = LunarUtils.solarFromLunar(lunarYear, event.month, event.day)
+                if (date == null || atTime(date, event.timeMinutes, zone).isAfter(from)) {
+                    date = LunarUtils.solarFromLunar(lunarYear - 1, event.month, event.day)
+                }
+                date?.let { atTime(it, event.timeMinutes, zone) }
+            }
+        }
     }
 
     /** 某一天是否会发生这个提醒（用于日历打点和当日列表）。 */
