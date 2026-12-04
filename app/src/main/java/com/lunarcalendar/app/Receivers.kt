@@ -76,6 +76,14 @@ class SnoozeReceiver : BroadcastReceiver() {
 /** 开机、改系统时间、时区变化、重装更新后重新排期所有提醒。 */
 class RescheduleReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // exported=true 是为了接收系统广播；显式过滤动作，避免被外部 Intent 反复触发
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED -> Unit
+            else -> return
+        }
         Notifications.ensureChannel(context)
         ReminderScheduler.rescheduleAll(context, EventRepository.load(context))
         TodoScheduler.rescheduleAll(context, TodoRepository.load(context))

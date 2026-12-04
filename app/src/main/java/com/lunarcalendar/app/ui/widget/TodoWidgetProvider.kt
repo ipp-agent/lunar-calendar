@@ -47,11 +47,8 @@ class TodoWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
-            ACTION_TOGGLE -> {
-                handleToggle(context, intent.getStringExtra(EXTRA_TODO_ID))
-                return
-            }
-
+            // 组件本身是 exported 的，只允许刷新类动作；
+            // 勾选/完成必须走非导出的 TodoToggleReceiver，避免外部应用改数据。
             ACTION_REFRESH -> {
                 forceRefreshAll(context)
                 return

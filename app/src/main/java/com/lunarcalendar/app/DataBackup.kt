@@ -5,6 +5,7 @@ import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.util.UUID
 
 /** 一份备份文件的内容：提醒事件 + 待办。 */
 data class BackupData(
@@ -22,6 +23,13 @@ object DataBackup {
     private const val APP = "lunar-calendar"
     private const val VERSION = 2
 
+    /** 导入上限：防止用户误选超大文件或恶意文件造成内存峰值 / 界面卡死。 */
+    private const val MAX_IMPORT_BYTES = 10 * 1024 * 1024
+    private const val MAX_IMPORT_ITEMS = 2000
+
+    /** 导入 ID 只允许安全字符，避免特殊字符破坏闹钟 URI / PendingIntent 标识。 */
+    private val SAFE_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
+
     fun exportJson(events: List<CalEvent>, todos: List<TodoItem>): String = JSONObject().apply {
         put("app", APP)
         put("version", VERSION)
@@ -34,23 +42,62 @@ object DataBackup {
         put("todos", todoArr)
     }.toString(2)
 
-    /** 解析备份 JSON，失败返回 null。旧版（只有 events）也能导入。 */
+    /** 解析备份 JSON，失败返回 null。旧版（只有 events、无 version）也能导入。 */
     fun parseJson(text: String): BackupData? = runCatching {
         val obj = JSONObject(text)
         if (obj.optString("app") != APP) return null
-        val events = obj.optJSONArray("events")?.let { arr ->
+        // 未来版本可能包含当前模型无法安全还原的字段，直接拒绝而不是静默丢数据
+        if (obj.optInt("version", 0) > VERSION) return null
+        val eventArr = obj.optJSONArray("events")
+        val todoArr = obj.optJSONArray("todos")
+        if (eventArr == null && todoArr == null) return null
+        if ((eventArr?.length() ?: 0) > MAX_IMPORT_ITEMS ||
+            (todoArr?.length() ?: 0) > MAX_IMPORT_ITEMS
+        ) {
+            return null
+        }
+        val events = eventArr?.let { arr ->
             (0 until arr.length()).mapNotNull { index ->
-                arr.optJSONObject(index)?.let { CalEvent.fromJson(it) }
+                arr.optJSONObject(index)
+                    ?.let { CalEvent.fromJson(it) }
+                    ?.let { normalizeEvent(it) }
             }
         } ?: emptyList()
-        val todos = obj.optJSONArray("todos")?.let { arr ->
+        val todos = todoArr?.let { arr ->
             (0 until arr.length()).mapNotNull { index ->
-                arr.optJSONObject(index)?.let { TodoItem.fromJson(it) }
+                arr.optJSONObject(index)
+                    ?.let { TodoItem.fromJson(it) }
+                    ?.let { normalizeTodo(it) }
             }
         } ?: emptyList()
-        if (obj.optJSONArray("events") == null && obj.optJSONArray("todos") == null) return null
         BackupData(events, todos)
     }.getOrNull()
+
+    private fun normalizeEvent(event: CalEvent): CalEvent? {
+        if (event.year !in 1900..2100) return null
+        val lunar = event.type == EventType.YEARLY_LUNAR
+        val monthOk = if (lunar) {
+            event.month != 0 && event.month in -12..12
+        } else {
+            event.month in 1..12
+        }
+        val dayOk = if (lunar) event.day in 1..30 else event.day in 1..31
+        if (!monthOk || !dayOk) return null
+        return event.copy(
+            id = event.id.takeIf { SAFE_ID.matches(it) } ?: UUID.randomUUID().toString(),
+            title = event.title.trim().take(MAX_TEXT_LENGTH),
+            note = event.note.trim().take(MAX_TEXT_LENGTH)
+        )
+    }
+
+    private fun normalizeTodo(todo: TodoItem): TodoItem? {
+        todo.dueAt?.let { if (it.year !in 1900..2100) return null }
+        return todo.copy(
+            id = todo.id.takeIf { SAFE_ID.matches(it) } ?: UUID.randomUUID().toString(),
+            title = todo.title.trim().take(MAX_TEXT_LENGTH),
+            note = todo.note.trim().take(MAX_TEXT_LENGTH)
+        )
+    }
 
     /** 用 "wt" 模式截断写入，避免覆盖长文件时残留尾部字节；流为 null 时返回失败。 */
     fun writeToUri(context: Context, uri: Uri, text: String): Boolean = runCatching {
@@ -61,7 +108,20 @@ object DataBackup {
     }.getOrDefault(false)
 
     fun readFromUri(context: Context, uri: Uri): String? = runCatching {
-        context.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }
+        val input = context.contentResolver.openInputStream(uri) ?: return@runCatching null
+        input.use { stream ->
+            val output = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8 * 1024)
+            var total = 0
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > MAX_IMPORT_BYTES) return@runCatching null
+                output.write(buffer, 0, read)
+            }
+            output.toString(Charsets.UTF_8.name())
+        }
     }.getOrNull()
 
     /** 按 id 合并提醒：同 id 用导入版覆盖，新 id 追加。 */

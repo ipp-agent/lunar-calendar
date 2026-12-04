@@ -51,6 +51,21 @@ jobs:
             echo "::warning::KEYSTORE_BASE64 not set - release will be unsigned"
           fi
 
+      - name: Check release signing secrets
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is not configured; refusing to build a tag release"
+              exit 1
+            fi
+          done
+
       - name: Test, lint and build APKs
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -59,6 +74,28 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease --no-daemon --stacktrace
+
+      - name: Verify release signature
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          # 当前组织签名证书（v2.9 起）；换 keystore 必须同步更新，否则发布直接失败
+          EXPECTED_CERT_SHA256: "0cba017777ad069b15b59f4f291951d335191555b839348c737328067b95e766"
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found"
+            exit 1
+          fi
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk | tee /tmp/certs.txt
+          CERT=$(awk -F': ' '/certificate SHA-256 digest/ {print $2; exit}' /tmp/certs.txt | tr -d ':' | tr 'A-F' 'a-f')
+          if [ -z "$CERT" ]; then
+            echo "::error::Release APK is not signed"
+            exit 1
+          fi
+          if [ "$CERT" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::Signing certificate changed: $CERT"
+            exit 1
+          fi
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
