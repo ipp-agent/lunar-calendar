@@ -80,6 +80,7 @@ class LunarWidgetConfigActivity : ComponentActivity() {
         val initialAnniv = LunarWidgetProvider.getAnnivPrimary(this, widgetId)
         val initialLayout = LunarWidgetProvider.getLayoutMode(this, widgetId)
         val initialCustomText = LunarWidgetProvider.getCustomText(this, widgetId)
+        val initialTodayMode = LunarWidgetProvider.getTodayMode(this, widgetId)
         val events = EventRepository.load(this).filter { it.enabled }
         val now = ZonedDateTime.now()
 
@@ -94,6 +95,7 @@ class LunarWidgetConfigActivity : ComponentActivity() {
                     var annivPrimary by remember { mutableStateOf(initialAnniv) }
                     var layoutMode by remember { mutableStateOf(initialLayout) }
                     var customText by remember { mutableStateOf(initialCustomText) }
+                    var todayMode by remember { mutableStateOf(initialTodayMode) }
 
                     LazyColumn(
                         modifier = Modifier
@@ -103,7 +105,7 @@ class LunarWidgetConfigActivity : ComponentActivity() {
                     ) {
                         item {
                             Text(
-                                text = "先在「拾光历」中添加日程、生日或纪念日，小组件才会显示具体内容。",
+                                text = "日程、生日、纪念日需先在「拾光历」中添加；「今日日期」无需添加，直接显示当天日期。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
@@ -135,6 +137,43 @@ class LunarWidgetConfigActivity : ComponentActivity() {
                                 onClick = { view = LunarWidgetProvider.VIEW_ANNIVERSARY }
                             )
                         }
+                        item {
+                            RadioRow(
+                                selected = view == LunarWidgetProvider.VIEW_TODAY,
+                                title = "今日日期",
+                                subtitle = "显示今天的公历 / 农历日期，可自由切换",
+                                onClick = { view = LunarWidgetProvider.VIEW_TODAY }
+                            )
+                        }
+
+                        if (view == LunarWidgetProvider.VIEW_TODAY) {
+                            item { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
+                            item { SectionTitle("日期显示") }
+                            item {
+                                RadioRow(
+                                    selected = todayMode == LunarWidgetProvider.TODAY_SOLAR,
+                                    title = "只显示公历",
+                                    subtitle = "大号显示公历日期与星期",
+                                    onClick = { todayMode = LunarWidgetProvider.TODAY_SOLAR }
+                                )
+                            }
+                            item {
+                                RadioRow(
+                                    selected = todayMode == LunarWidgetProvider.TODAY_LUNAR,
+                                    title = "只显示农历",
+                                    subtitle = "大号显示农历日期，如「十月十四」",
+                                    onClick = { todayMode = LunarWidgetProvider.TODAY_LUNAR }
+                                )
+                            }
+                            item {
+                                RadioRow(
+                                    selected = todayMode == LunarWidgetProvider.TODAY_BOTH,
+                                    title = "公历 + 农历",
+                                    subtitle = "公历为主，下方附一行农历",
+                                    onClick = { todayMode = LunarWidgetProvider.TODAY_BOTH }
+                                )
+                            }
+                        }
 
                         if (view == LunarWidgetProvider.VIEW_SCHEDULE) {
                             item { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
@@ -157,9 +196,13 @@ class LunarWidgetConfigActivity : ComponentActivity() {
                             }
                         }
 
-                        val singleMode = view != LunarWidgetProvider.VIEW_SCHEDULE ||
-                            layoutMode == LunarWidgetProvider.LAYOUT_SINGLE
-                        if (view != LunarWidgetProvider.VIEW_ANNIVERSARY && singleMode) {
+                        val singleMode = when (view) {
+                            LunarWidgetProvider.VIEW_SCHEDULE ->
+                                layoutMode == LunarWidgetProvider.LAYOUT_SINGLE
+                            LunarWidgetProvider.VIEW_BIRTHDAY -> true
+                            else -> false
+                        }
+                        if (singleMode) {
                             item { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
                             item { SectionTitle("显示方式") }
                             item {
@@ -274,7 +317,9 @@ class LunarWidgetConfigActivity : ComponentActivity() {
                             Spacer(Modifier.height(12.dp))
                             Button(
                                 onClick = {
-                                    saveAndFinish(view, mode, eventId, annivPrimary, layoutMode, customText)
+                                    saveAndFinish(
+                                        view, mode, eventId, annivPrimary, layoutMode, customText, todayMode
+                                    )
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -342,6 +387,7 @@ class LunarWidgetConfigActivity : ComponentActivity() {
     private fun viewLabel(view: String): String = when (view) {
         LunarWidgetProvider.VIEW_SCHEDULE -> "日程"
         LunarWidgetProvider.VIEW_BIRTHDAY -> "生日"
+        LunarWidgetProvider.VIEW_TODAY -> "今日日期"
         else -> "纪念日"
     }
 
@@ -351,12 +397,14 @@ class LunarWidgetConfigActivity : ComponentActivity() {
         eventId: String?,
         annivPrimary: String,
         layoutMode: String,
-        customText: String
+        customText: String,
+        todayMode: String
     ) {
         LunarWidgetProvider.setViewType(this, widgetId, view)
         LunarWidgetProvider.setAnnivPrimary(this, widgetId, annivPrimary)
         LunarWidgetProvider.setLayoutMode(this, widgetId, layoutMode)
         LunarWidgetProvider.setCustomText(this, widgetId, customText.trim())
+        LunarWidgetProvider.setTodayMode(this, widgetId, todayMode)
         if (view == LunarWidgetProvider.VIEW_ANNIVERSARY) {
             // 纪念日以上方列表中选择的一条为准
             val fallback = EventRepository.load(this)
