@@ -62,6 +62,7 @@ class LunarWidgetProvider : AppWidgetProvider() {
                 remove(annivKey(it))
                 remove(layoutKey(it))
                 remove(customKey(it))
+                remove(todayModeKey(it))
             }
         }
     }
@@ -74,6 +75,12 @@ class LunarWidgetProvider : AppWidgetProvider() {
         const val VIEW_SCHEDULE = "schedule"
         const val VIEW_BIRTHDAY = "birthday"
         const val VIEW_ANNIVERSARY = "anniversary"
+        const val VIEW_TODAY = "today"
+
+        /** 今日日期卡显示方式：只公历 / 只农历 / 公历+农历双显。 */
+        const val TODAY_SOLAR = "solar"
+        const val TODAY_LUNAR = "lunar"
+        const val TODAY_BOTH = "both"
 
         /** 自动：取距离现在最近的一条；手动：用户指定一条。 */
         const val MODE_AUTO = "auto"
@@ -93,6 +100,7 @@ class LunarWidgetProvider : AppWidgetProvider() {
         fun annivKey(widgetId: Int) = "anniv_$widgetId"
         fun layoutKey(widgetId: Int) = "layout_$widgetId"
         fun customKey(widgetId: Int) = "custom_$widgetId"
+        fun todayModeKey(widgetId: Int) = "today_mode_$widgetId"
 
         fun setLayoutMode(context: Context, widgetId: Int, mode: String) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -149,9 +157,23 @@ class LunarWidgetProvider : AppWidgetProvider() {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getString(customKey(widgetId), "").orEmpty()
 
+        fun setTodayMode(context: Context, widgetId: Int, mode: String) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit { putString(todayModeKey(widgetId), mode) }
+        }
+
+        fun getTodayMode(context: Context, widgetId: Int): String =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(todayModeKey(widgetId), TODAY_BOTH) ?: TODAY_BOTH
+
         fun update(context: Context, awm: AppWidgetManager, widgetId: Int) {
             val viewType = getViewType(context, widgetId)
                 ?: return renderPlaceholder(context, awm, widgetId)
+
+            // 今日日期卡不依赖事件数据，直接按显示方式渲染
+            if (viewType == VIEW_TODAY) {
+                return renderToday(context, awm, widgetId)
+            }
 
             // 日程卡可切换为「多条列表」布局
             if (viewType == VIEW_SCHEDULE && getLayoutMode(context, widgetId) == LAYOUT_LIST) {
@@ -201,6 +223,65 @@ class LunarWidgetProvider : AppWidgetProvider() {
                     it.type == EventType.YEARLY_SOLAR || it.type == EventType.YEARLY_LUNAR
                 }.sortedBy { Occurrences.nextTrigger(it)?.toInstant()?.toEpochMilli() ?: Long.MAX_VALUE }
             }
+
+        /** 今日日期卡：只公历 / 只农历 / 公历+农历双显，三种方式共用 [R.layout.widget_main]。 */
+        private fun renderToday(context: Context, awm: AppWidgetManager, widgetId: Int) {
+            val today = LocalDate.now()
+            val info = LunarUtils.info(today)
+            val mode = getTodayMode(context, widgetId)
+            val weekday = Occurrences.weekdayName(today)
+            val solarDate = "${today.monthValue}月${today.dayOfMonth}日"
+            // 节日/节气优先展示，没有则按模式给干支或留空
+            val highlight = info.festivals.firstOrNull() ?: info.jieQi
+
+            val rv = RemoteViews(context.packageName, R.layout.widget_main)
+            rv.setOnClickPendingIntent(R.id.w_root, openAppIntent(context, widgetId))
+            rv.setViewVisibility(R.id.w_icon, View.GONE)
+            rv.setViewVisibility(R.id.w_kicker, View.GONE)
+            rv.setViewVisibility(R.id.w_badge, View.VISIBLE)
+            rv.setTextViewText(R.id.w_badge, "今天")
+            rv.setTextColor(R.id.w_badge, 0xFF5A64B8.toInt())
+            rv.setInt(R.id.w_badge, "setBackgroundResource", R.drawable.widget_chip_schedule)
+
+            when (mode) {
+                TODAY_LUNAR -> {
+                    // 农历为主：月名放上方，农历日做大号
+                    rv.setTextViewText(R.id.w_header, "农历${info.monthLabel}")
+                    rv.setTextViewText(R.id.w_number, info.dayName)
+                    rv.setTextViewTextSize(
+                        R.id.w_number,
+                        TypedValue.COMPLEX_UNIT_SP,
+                        if (info.dayName.length >= 3) 26f else 34f
+                    )
+                    setUnit(rv, "")
+                    rv.setViewVisibility(R.id.w_secondary, View.VISIBLE)
+                    rv.setTextViewText(R.id.w_secondary, "${info.ganZhiYear}年 · 属${info.zodiac}")
+                    rv.setTextViewText(R.id.w_footer, highlight)
+                }
+
+                TODAY_SOLAR -> {
+                    rv.setTextViewText(R.id.w_header, "${today.year}年${today.monthValue}月")
+                    rv.setTextViewText(R.id.w_number, today.dayOfMonth.toString())
+                    setUnit(rv, weekday)
+                    rv.setViewVisibility(R.id.w_secondary, View.GONE)
+                    rv.setTextViewText(R.id.w_footer, highlight)
+                }
+
+                else -> {
+                    // 双显：公历为主，农历附在下方一行
+                    rv.setTextViewText(R.id.w_header, "$solarDate $weekday")
+                    rv.setTextViewText(R.id.w_number, today.dayOfMonth.toString())
+                    setUnit(rv, "日")
+                    rv.setViewVisibility(R.id.w_secondary, View.VISIBLE)
+                    rv.setTextViewText(R.id.w_secondary, "农历${info.monthLabel}${info.dayName}")
+                    rv.setTextViewText(
+                        R.id.w_footer,
+                        highlight.ifBlank { "${info.ganZhiYear}年 · 属${info.zodiac}" }
+                    )
+                }
+            }
+            awm.updateAppWidget(widgetId, rv)
+        }
 
         /** 日程列表模式：按时间列出接下来最多 4 条日程，点一行直接打开对应日程。 */
         private fun renderList(context: Context, awm: AppWidgetManager, widgetId: Int) {
@@ -296,7 +377,7 @@ class LunarWidgetProvider : AppWidgetProvider() {
             rv.setTextViewText(R.id.w_number, "＋")
             rv.setViewVisibility(R.id.w_unit, View.VISIBLE)
             rv.setTextViewText(R.id.w_unit, "选择显示内容")
-            rv.setTextViewText(R.id.w_footer, "日程 · 生日 · 纪念日")
+            rv.setTextViewText(R.id.w_footer, "日程 · 生日 · 纪念日 · 今日")
             awm.updateAppWidget(widgetId, rv)
         }
 
