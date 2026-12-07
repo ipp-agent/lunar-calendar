@@ -48,7 +48,7 @@
 
 正式版通过 GitHub Releases 发布：
 
-1. 打开 [Releases](https://github.com/ippceo/lunar-calendar/releases) 页面
+1. 打开 [Releases](https://github.com/ipp-agent/lunar-calendar/releases) 页面
 2. 下载最新版本中的 `lunar-calendar-vX.Y.Z.apk`
 3. 传入手机安装（需允许“安装未知来源应用”）
 
