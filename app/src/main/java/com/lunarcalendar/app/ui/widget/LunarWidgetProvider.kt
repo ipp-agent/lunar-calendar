@@ -13,6 +13,8 @@ import android.view.View
 import android.widget.RemoteViews
 import com.lunarcalendar.app.CalEvent
 import com.lunarcalendar.app.EXTRA_EVENT_ID
+import com.lunarcalendar.app.EXTRA_WIDGET_SUBTAB
+import com.lunarcalendar.app.EXTRA_WIDGET_TAB
 import com.lunarcalendar.app.EventRepository
 import com.lunarcalendar.app.EventType
 import com.lunarcalendar.app.LunarUtils
@@ -301,7 +303,7 @@ class LunarWidgetProvider : AppWidgetProvider() {
             if (visible.isEmpty()) {
                 rv.setViewVisibility(R.id.ev_rows, View.GONE)
                 rv.setViewVisibility(R.id.ev_empty, View.VISIBLE)
-                rv.setOnClickPendingIntent(R.id.ev_empty, openAppIntent(context, widgetId))
+                rv.setOnClickPendingIntent(R.id.ev_empty, openAppIntent(context, widgetId, reminderSubTab = 0))
             } else {
                 rv.setViewVisibility(R.id.ev_empty, View.GONE)
                 rv.setViewVisibility(R.id.ev_rows, View.VISIBLE)
@@ -352,10 +354,26 @@ class LunarWidgetProvider : AppWidgetProvider() {
             )
         }
 
-        private fun openAppIntent(context: Context, widgetId: Int): PendingIntent {
+        /**
+         * 打开应用；空状态传入 [reminderSubTab] 时直达「提醒」页对应子页
+         * （0 日程 / 1 生日 / 2 纪念日 / 3 待办）。
+         */
+        private fun openAppIntent(
+            context: Context,
+            widgetId: Int,
+            reminderSubTab: Int? = null
+        ): PendingIntent {
             val intent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                data = Uri.parse("lunarcalendar://widget-open/$widgetId")
+                data = if (reminderSubTab != null) {
+                    Uri.parse("lunarcalendar://widget-open/$widgetId/reminder/$reminderSubTab")
+                } else {
+                    Uri.parse("lunarcalendar://widget-open/$widgetId")
+                }
+                if (reminderSubTab != null) {
+                    putExtra(EXTRA_WIDGET_TAB, 1)
+                    putExtra(EXTRA_WIDGET_SUBTAB, reminderSubTab)
+                }
             }
             return PendingIntent.getActivity(
                 context,

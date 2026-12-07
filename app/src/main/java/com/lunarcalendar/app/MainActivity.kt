@@ -59,6 +59,10 @@ import java.time.YearMonth
 /** 待办小组件点击标题：直接打开「提醒 → 待办」页，而不是停在日历页。 */
 const val EXTRA_OPEN_TODO_TAB = "open_todo_tab"
 
+/** 小组件快捷入口：直接落到指定底部 Tab（可选提醒子页），用于空状态直达对应页面。 */
+const val EXTRA_WIDGET_TAB = "widget_tab"
+const val EXTRA_WIDGET_SUBTAB = "widget_subtab"
+
 class MainActivity : ComponentActivity() {
     private val deepLink = mutableStateOf<DeepLink?>(null)
 
@@ -92,10 +96,16 @@ class MainActivity : ComponentActivity() {
     private fun readDeepLink(intent: Intent): DeepLink? {
         val eventId = intent.getStringExtra(EXTRA_EVENT_ID)
         val todoId = intent.getStringExtra(EXTRA_TODO_ID)
+        val widgetTab = intent.getIntExtra(EXTRA_WIDGET_TAB, -1)
+        val widgetSubTab = intent.getIntExtra(EXTRA_WIDGET_SUBTAB, -1)
         return when {
             eventId != null -> DeepLink(eventId = eventId)
             todoId != null -> DeepLink(todoId = todoId)
             intent.getBooleanExtra(EXTRA_OPEN_TODO_TAB, false) -> DeepLink(openTodoTab = true)
+            widgetTab >= 0 -> DeepLink(
+                openTab = widgetTab,
+                openSubTab = widgetSubTab.takeIf { it >= 0 }
+            )
             else -> null
         }
     }
@@ -104,7 +114,9 @@ class MainActivity : ComponentActivity() {
 private data class DeepLink(
     val eventId: String? = null,
     val todoId: String? = null,
-    val openTodoTab: Boolean = false
+    val openTodoTab: Boolean = false,
+    val openTab: Int? = null,
+    val openSubTab: Int? = null
 )
 
 /** 主题色预设：名称 + 主色，供设置页展示。 */
@@ -239,6 +251,9 @@ private fun CalendarApp(
         } else if (link.openTodoTab) {
             tab = 1
             reminderSubTab = 3
+        } else if (link.openTab != null) {
+            tab = link.openTab.coerceIn(0, 2)
+            link.openSubTab?.let { reminderSubTab = it.coerceIn(0, 3) }
         }
         onDeepLinkHandled()
     }
