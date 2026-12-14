@@ -48,9 +48,9 @@ import java.time.ZonedDateTime
  * 入口：点击桌面上的小组件（占位或已配置）进入。
  *
  * 支持：
- *  - 选择显示内容：日程 / 生日 / 纪念日
+ *  - 选择显示内容：日程 / 生日 / 纪念日 / 今日日期
  *  - 日程、生日支持「自动（最近一条）」或「手动选择」
- *  - 纪念日可选主显示为「已过天数」或「距下次天数」
+ *  - 纪念日在列表中选择已创建的一条，并可切换主显示为「已过天数」或「距下次天数」
  *
  * 配置按 widgetId 单独保存，同屏可放多个小组件显示不同内容。
  */
@@ -76,13 +76,20 @@ class LunarWidgetConfigActivity : ComponentActivity() {
         val initialView = LunarWidgetProvider.getViewType(this, widgetId)
             ?: LunarWidgetProvider.VIEW_SCHEDULE
         val initialMode = LunarWidgetProvider.getMode(this, widgetId)
-        val initialEventId = LunarWidgetProvider.getEventId(this, widgetId)
+        val savedEventId = LunarWidgetProvider.getEventId(this, widgetId)
         val initialAnniv = LunarWidgetProvider.getAnnivPrimary(this, widgetId)
-        val initialLayout = LunarWidgetProvider.getLayoutMode(this, widgetId)
         val initialCustomText = LunarWidgetProvider.getCustomText(this, widgetId)
         val initialTodayMode = LunarWidgetProvider.getTodayMode(this, widgetId)
         val events = EventRepository.load(this).filter { it.enabled }
         val now = ZonedDateTime.now()
+        val anniversaries = events.filter { it.type == EventType.ANNIVERSARY }
+            .sortedByDescending { Occurrences.anniversaryDaysPassed(it) }
+        val initialEventId = if (initialView == LunarWidgetProvider.VIEW_ANNIVERSARY) {
+            savedEventId?.takeIf { id -> anniversaries.any { it.id == id } }
+                ?: anniversaries.firstOrNull()?.id
+        } else {
+            savedEventId
+        }
 
         setContent {
             MaterialTheme {
@@ -93,7 +100,6 @@ class LunarWidgetConfigActivity : ComponentActivity() {
                     var mode by remember { mutableStateOf(initialMode) }
                     var eventId by remember { mutableStateOf(initialEventId) }
                     var annivPrimary by remember { mutableStateOf(initialAnniv) }
-                    var layoutMode by remember { mutableStateOf(initialLayout) }
                     var customText by remember { mutableStateOf(initialCustomText) }
                     var todayMode by remember { mutableStateOf(initialTodayMode) }
 
@@ -134,7 +140,12 @@ class LunarWidgetConfigActivity : ComponentActivity() {
                                 selected = view == LunarWidgetProvider.VIEW_ANNIVERSARY,
                                 title = "纪念日",
                                 subtitle = "累计天数，可切换主显示为「还有多少天」",
-                                onClick = { view = LunarWidgetProvider.VIEW_ANNIVERSARY }
+                                onClick = {
+                                    view = LunarWidgetProvider.VIEW_ANNIVERSARY
+                                    if (anniversaries.none { it.id == eventId }) {
+                                        eventId = anniversaries.firstOrNull()?.id
+                                    }
+                                }
                             )
                         }
                         item {
@@ -175,30 +186,8 @@ class LunarWidgetConfigActivity : ComponentActivity() {
                             }
                         }
 
-                        if (view == LunarWidgetProvider.VIEW_SCHEDULE) {
-                            item { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
-                            item { SectionTitle("日程显示") }
-                            item {
-                                RadioRow(
-                                    selected = layoutMode == LunarWidgetProvider.LAYOUT_SINGLE,
-                                    title = "单条",
-                                    subtitle = "大号倒计时，只显示最近一条日程",
-                                    onClick = { layoutMode = LunarWidgetProvider.LAYOUT_SINGLE }
-                                )
-                            }
-                            item {
-                                RadioRow(
-                                    selected = layoutMode == LunarWidgetProvider.LAYOUT_LIST,
-                                    title = "列表",
-                                    subtitle = "按时间列出接下来的多条日程，点一条可直接打开",
-                                    onClick = { layoutMode = LunarWidgetProvider.LAYOUT_LIST }
-                                )
-                            }
-                        }
-
                         val singleMode = when (view) {
-                            LunarWidgetProvider.VIEW_SCHEDULE ->
-                                layoutMode == LunarWidgetProvider.LAYOUT_SINGLE
+                            LunarWidgetProvider.VIEW_SCHEDULE -> true
                             LunarWidgetProvider.VIEW_BIRTHDAY -> true
                             else -> false
                         }
@@ -227,10 +216,9 @@ class LunarWidgetConfigActivity : ComponentActivity() {
                             }
                         }
 
-                        val showList = singleMode && (
-                            view == LunarWidgetProvider.VIEW_ANNIVERSARY ||
-                                mode == LunarWidgetProvider.MODE_MANUAL
-                            )
+                        // 纪念日始终展示列表供选择；日程 / 生日仅在「手动选择」时展示
+                        val showList = view == LunarWidgetProvider.VIEW_ANNIVERSARY ||
+                            (singleMode && mode == LunarWidgetProvider.MODE_MANUAL)
                         if (showList) {
                             item { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
                             item {
@@ -318,7 +306,7 @@ class LunarWidgetConfigActivity : ComponentActivity() {
                             Button(
                                 onClick = {
                                     saveAndFinish(
-                                        view, mode, eventId, annivPrimary, layoutMode, customText, todayMode
+                                        view, mode, eventId, annivPrimary, customText, todayMode
                                     )
                                 },
                                 modifier = Modifier
@@ -396,29 +384,35 @@ class LunarWidgetConfigActivity : ComponentActivity() {
         mode: String,
         eventId: String?,
         annivPrimary: String,
-        layoutMode: String,
         customText: String,
         todayMode: String
     ) {
         LunarWidgetProvider.setViewType(this, widgetId, view)
         LunarWidgetProvider.setAnnivPrimary(this, widgetId, annivPrimary)
-        LunarWidgetProvider.setLayoutMode(this, widgetId, layoutMode)
         LunarWidgetProvider.setCustomText(this, widgetId, customText.trim())
         LunarWidgetProvider.setTodayMode(this, widgetId, todayMode)
+        val loaded = EventRepository.load(this).filter { it.enabled }
         if (view == LunarWidgetProvider.VIEW_ANNIVERSARY) {
-            // 纪念日以上方列表中选择的一条为准
-            val fallback = EventRepository.load(this)
-                .filter { it.enabled && it.type == EventType.ANNIVERSARY }
-                .maxByOrNull { Occurrences.anniversaryDaysPassed(it) }
-                ?.id
+            // 纪念日以上方列表中选择的一条为准，未选中或已失效时回退到累计天数最多的一条
+            val anniversaries = loaded.filter { it.type == EventType.ANNIVERSARY }
+            val selected = eventId?.takeIf { id -> anniversaries.any { it.id == id } }
+                ?: anniversaries.maxByOrNull { Occurrences.anniversaryDaysPassed(it) }?.id
             LunarWidgetProvider.setMode(this, widgetId, LunarWidgetProvider.MODE_MANUAL)
-            LunarWidgetProvider.setEventId(this, widgetId, eventId ?: fallback)
+            LunarWidgetProvider.setEventId(this, widgetId, selected)
         } else {
             LunarWidgetProvider.setMode(this, widgetId, mode)
+            val candidates = when (view) {
+                LunarWidgetProvider.VIEW_SCHEDULE -> loaded.filter { it.type == EventType.ONCE }
+                LunarWidgetProvider.VIEW_BIRTHDAY -> loaded.filter {
+                    it.type == EventType.YEARLY_SOLAR || it.type == EventType.YEARLY_LUNAR
+                }
+                else -> emptyList()
+            }
+            val selected = eventId?.takeIf { id -> candidates.any { it.id == id } }
             LunarWidgetProvider.setEventId(
                 this,
                 widgetId,
-                if (mode == LunarWidgetProvider.MODE_MANUAL) eventId else null
+                if (mode == LunarWidgetProvider.MODE_MANUAL) selected else null
             )
         }
         LunarWidgetProvider.update(
