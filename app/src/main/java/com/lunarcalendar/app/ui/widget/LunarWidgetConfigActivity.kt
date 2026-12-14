@@ -111,7 +111,7 @@ class LunarWidgetConfigActivity : ComponentActivity() {
                     ) {
                         item {
                             Text(
-                                text = "日程、生日、纪念日需先在「拾光历」中添加；「今日日期」无需添加，直接显示当天日期。",
+                                text = "日程、生日、纪念日需先在「拾光历」中添加；「今日日期」无需添加，直接显示当天日期。长按桌面卡片可拖拽调整为 2×2 或 2×1，布局会自动适配。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)

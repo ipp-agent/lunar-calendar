@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
@@ -27,9 +28,10 @@ import java.time.temporal.ChronoUnit
 import androidx.core.content.edit
 
 /**
- * 桌面 2×1 横条小组件，所有状态共用 [R.layout.widget_main]：
- *  - 上排：类型标签（生日 / 纪念日 / 日程 / 今天）+ 事件标题
- *  - 下排：左侧补充信息（日期 / 农历 / 年龄等），右侧大号数字与单位（如「已经 63 天」）
+ * 桌面事件小组件：默认 2×2，可由用户长按拖拽缩成 2×1 横条（[R.xml.widget_info] 开了 resizeMode）。
+ * 两种尺寸各用一套布局，Provider 按 launcher 上报的实际高度自动切换：
+ *  - 2×2 富卡 [R.layout.widget_main]：顶部类型标签 + 标题，居中大号数字与单位，下方补充行与页脚
+ *  - 2×1 横条 [R.layout.widget_main_compact]：上排标签 + 标题，下排左侧补充信息、右侧大号数字
  *  - 未选择内容或该类目下暂无事件：显示「＋」引导，点击进入配置页或对应添加页
  *
  * 每个小组件独立保存自己的显示类型（key = view_<appWidgetId>）。
@@ -50,6 +52,17 @@ class LunarWidgetProvider : AppWidgetProvider() {
         awm.getAppWidgetIds(ComponentName(context, LunarWidgetProvider::class.java))
             .forEach { update(context, awm, it) }
         scheduleMidnightRefresh(context)
+    }
+
+    /** 用户长按拖拽改尺寸时，launcher 会回调这里，按新高度重新渲染（2×2 富卡 / 2×1 横条）。 */
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle
+    ) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        update(context, appWidgetManager, appWidgetId)
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
@@ -152,18 +165,19 @@ class LunarWidgetProvider : AppWidgetProvider() {
                 .getString(todayModeKey(widgetId), TODAY_BOTH) ?: TODAY_BOTH
 
         fun update(context: Context, awm: AppWidgetManager, widgetId: Int) {
+            val compact = isCompactSize(awm, widgetId)
             val viewType = getViewType(context, widgetId)
-                ?: return renderPlaceholder(context, awm, widgetId)
+                ?: return renderPlaceholder(context, awm, widgetId, compact)
 
             // 今日日期卡不依赖事件数据，直接按显示方式渲染
             if (viewType == VIEW_TODAY) {
-                return renderToday(context, awm, widgetId)
+                return renderToday(context, awm, widgetId, compact)
             }
 
             val events = EventRepository.load(context).filter { it.enabled }
             val candidates = filterAndSort(events, viewType)
             if (candidates.isEmpty()) {
-                return renderEmpty(context, awm, widgetId, viewType)
+                return renderEmpty(context, awm, widgetId, viewType, compact)
             }
             val manualId = getEventId(context, widgetId)
             val manual = getMode(context, widgetId) == MODE_MANUAL && manualId != null
@@ -171,7 +185,7 @@ class LunarWidgetProvider : AppWidgetProvider() {
                 candidates.firstOrNull { it.id == manualId } ?: candidates.firstOrNull()
             } else {
                 candidates.firstOrNull()
-            } ?: return renderEmpty(context, awm, widgetId, viewType)
+            } ?: return renderEmpty(context, awm, widgetId, viewType, compact)
 
             // 生日卡在自动模式下，把「下一天过生日」的人合并成一组，最多展示 3 位
             val birthdayGroup = if (viewType == VIEW_BIRTHDAY && !manual) {
@@ -185,8 +199,26 @@ class LunarWidgetProvider : AppWidgetProvider() {
                 listOf(selected)
             }
 
-            renderContent(context, awm, widgetId, selected, birthdayGroup)
+            renderContent(context, awm, widgetId, selected, birthdayGroup, compact)
         }
+
+        /**
+         * 按 launcher 上报的高度判定当前是 2×1 横条还是 2×2 富卡。
+         * 1 行约 40~100dp，2 行约 110dp 起；只有 min / max 高度都落在 1 行范围内才按横条渲染，
+         * 任一维度达到 2 行即按 2×2 富卡渲染。没有尺寸信息（初次添加 / 老 launcher）时
+         * 默认按 2×2 富卡渲染，保证「恢复 2×2」的默认体验。
+         */
+        private fun isCompactSize(awm: AppWidgetManager, widgetId: Int): Boolean {
+            val opts = awm.getAppWidgetOptions(widgetId)
+            val minH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+            val maxH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0)
+            if (minH == 0 && maxH == 0) return false
+            return minH in 1..109 && maxH in 1..109
+        }
+
+        /** 统一获取当前尺寸对应的布局：横条用 compact，其余用富卡。 */
+        private fun layoutFor(compact: Boolean): Int =
+            if (compact) R.layout.widget_main_compact else R.layout.widget_main
 
         private fun filterAndSort(events: List<CalEvent>, viewType: String): List<CalEvent> =
             when (viewType) {
@@ -204,8 +236,8 @@ class LunarWidgetProvider : AppWidgetProvider() {
                 }.sortedBy { Occurrences.nextTrigger(it)?.toInstant()?.toEpochMilli() ?: Long.MAX_VALUE }
             }
 
-        /** 今日日期卡：只公历 / 只农历 / 公历+农历双显，三种方式共用 [R.layout.widget_main]。 */
-        private fun renderToday(context: Context, awm: AppWidgetManager, widgetId: Int) {
+        /** 今日日期卡：只公历 / 只农历 / 公历+农历双显；2×2 富卡与 2×1 横条两套布局。 */
+        private fun renderToday(context: Context, awm: AppWidgetManager, widgetId: Int, compact: Boolean) {
             val today = LocalDate.now()
             val info = LunarUtils.info(today)
             val mode = getTodayMode(context, widgetId)
@@ -214,7 +246,7 @@ class LunarWidgetProvider : AppWidgetProvider() {
             // 节日/节气优先展示，没有则按模式给干支或留空
             val highlight = info.festivals.firstOrNull() ?: info.jieQi
 
-            val rv = RemoteViews(context.packageName, R.layout.widget_main)
+            val rv = RemoteViews(context.packageName, layoutFor(compact))
             rv.setOnClickPendingIntent(R.id.w_root, openAppIntent(context, widgetId))
             rv.setViewVisibility(R.id.w_icon, View.GONE)
             rv.setViewVisibility(R.id.w_kicker, View.GONE)
@@ -223,31 +255,71 @@ class LunarWidgetProvider : AppWidgetProvider() {
             rv.setTextColor(R.id.w_badge, 0xFF5A64B8.toInt())
             rv.setInt(R.id.w_badge, "setBackgroundResource", R.drawable.widget_chip_schedule)
 
-            when (mode) {
-                TODAY_LUNAR -> {
-                    rv.setTextViewText(R.id.w_header, "农历${info.monthLabel}")
-                    setMainValue(rv, info.dayName, "")
-                    setInfo(
-                        rv,
-                        highlight.ifBlank { "${info.ganZhiYear}年 · 属${info.zodiac}" }
-                    )
-                }
+            if (compact) {
+                when (mode) {
+                    TODAY_LUNAR -> {
+                        rv.setTextViewText(R.id.w_header, "农历${info.monthLabel}")
+                        setMainValue(rv, info.dayName, "")
+                        setInfo(
+                            rv,
+                            highlight.ifBlank { "${info.ganZhiYear}年 · 属${info.zodiac}" }
+                        )
+                    }
 
-                TODAY_SOLAR -> {
-                    rv.setTextViewText(R.id.w_header, "${today.year}年${today.monthValue}月")
-                    setMainValue(rv, today.dayOfMonth.toString(), weekday)
-                    setInfo(rv, highlight)
-                }
+                    TODAY_SOLAR -> {
+                        rv.setTextViewText(R.id.w_header, "${today.year}年${today.monthValue}月")
+                        setMainValue(rv, today.dayOfMonth.toString(), weekday)
+                        setInfo(rv, highlight)
+                    }
 
-                else -> {
-                    // 双显：公历为主，补充一行农历（有节日/节气时一并带上）
-                    rv.setTextViewText(R.id.w_header, "$solarDate $weekday")
-                    setMainValue(rv, today.dayOfMonth.toString(), "日")
-                    val lunarText = "农历${info.monthLabel}${info.dayName}"
-                    setInfo(
-                        rv,
-                        if (highlight.isBlank()) lunarText else "$lunarText · $highlight"
-                    )
+                    else -> {
+                        // 双显：公历为主，补充一行农历（有节日/节气时一并带上）
+                        rv.setTextViewText(R.id.w_header, "$solarDate $weekday")
+                        setMainValue(rv, today.dayOfMonth.toString(), "日")
+                        val lunarText = "农历${info.monthLabel}${info.dayName}"
+                        setInfo(
+                            rv,
+                            if (highlight.isBlank()) lunarText else "$lunarText · $highlight"
+                        )
+                    }
+                }
+            } else {
+                when (mode) {
+                    TODAY_LUNAR -> {
+                        // 农历为主：月名放上方，农历日做大号（三字如「二十四」缩小一档）
+                        rv.setTextViewText(R.id.w_header, "农历${info.monthLabel}")
+                        rv.setTextViewText(R.id.w_number, info.dayName)
+                        rv.setTextViewTextSize(
+                            R.id.w_number,
+                            TypedValue.COMPLEX_UNIT_SP,
+                            if (info.dayName.length >= 3) 26f else 34f
+                        )
+                        setUnit(rv, "")
+                        rv.setViewVisibility(R.id.w_secondary, View.VISIBLE)
+                        rv.setTextViewText(R.id.w_secondary, "${info.ganZhiYear}年 · 属${info.zodiac}")
+                        rv.setTextViewText(R.id.w_footer, highlight)
+                    }
+
+                    TODAY_SOLAR -> {
+                        rv.setTextViewText(R.id.w_header, "${today.year}年${today.monthValue}月")
+                        rv.setTextViewText(R.id.w_number, today.dayOfMonth.toString())
+                        setUnit(rv, weekday)
+                        rv.setViewVisibility(R.id.w_secondary, View.GONE)
+                        rv.setTextViewText(R.id.w_footer, highlight)
+                    }
+
+                    else -> {
+                        // 双显：公历为主，农历附在下方一行
+                        rv.setTextViewText(R.id.w_header, "$solarDate $weekday")
+                        rv.setTextViewText(R.id.w_number, today.dayOfMonth.toString())
+                        setUnit(rv, "日")
+                        rv.setViewVisibility(R.id.w_secondary, View.VISIBLE)
+                        rv.setTextViewText(R.id.w_secondary, "农历${info.monthLabel}${info.dayName}")
+                        rv.setTextViewText(
+                            R.id.w_footer,
+                            highlight.ifBlank { "${info.ganZhiYear}年 · 属${info.zodiac}" }
+                        )
+                    }
                 }
             }
             awm.updateAppWidget(widgetId, rv)
@@ -283,15 +355,22 @@ class LunarWidgetProvider : AppWidgetProvider() {
         }
 
         /** 新加的小组件：月牙图标 + 「＋」，点击打开配置页。 */
-        private fun renderPlaceholder(context: Context, awm: AppWidgetManager, widgetId: Int) {
-            val rv = RemoteViews(context.packageName, R.layout.widget_main)
+        private fun renderPlaceholder(context: Context, awm: AppWidgetManager, widgetId: Int, compact: Boolean) {
+            val rv = RemoteViews(context.packageName, layoutFor(compact))
             rv.setOnClickPendingIntent(R.id.w_root, configIntent(context, widgetId))
             rv.setViewVisibility(R.id.w_icon, View.VISIBLE)
             rv.setViewVisibility(R.id.w_badge, View.GONE)
             rv.setViewVisibility(R.id.w_kicker, View.GONE)
             rv.setTextViewText(R.id.w_header, "拾光")
-            setInfo(rv, "点一下选择显示内容")
-            setMainValue(rv, "＋", "")
+            if (compact) {
+                setInfo(rv, "点一下选择显示内容")
+                setMainValue(rv, "＋", "")
+            } else {
+                rv.setViewVisibility(R.id.w_secondary, View.GONE)
+                rv.setTextViewText(R.id.w_number, "＋")
+                setUnit(rv, "选择显示内容")
+                rv.setTextViewText(R.id.w_footer, "日程 · 生日 · 纪念日 · 今日")
+            }
             awm.updateAppWidget(widgetId, rv)
         }
 
@@ -325,12 +404,12 @@ class LunarWidgetProvider : AppWidgetProvider() {
             rv.setInt(R.id.w_badge, "setBackgroundResource", background)
         }
 
-        /** 下排左侧的补充信息行；空字符串时收起文字。 */
+        /** 2×1 横条：下排左侧补充信息行（[R.id.w_info]）。 */
         private fun setInfo(rv: RemoteViews, text: String) {
             rv.setTextViewText(R.id.w_info, text)
         }
 
-        /** 右侧大号数字 + 单位；位数较多时自动缩小一档，避免挤出横条。 */
+        /** 2×1 横条：右侧大号数字 + 单位；位数较多时自动缩小一档，避免挤出横条。 */
         private fun setMainValue(rv: RemoteViews, number: String, unit: String) {
             rv.setTextViewText(R.id.w_number, number)
             val size = when {
@@ -339,11 +418,16 @@ class LunarWidgetProvider : AppWidgetProvider() {
                 else -> 20f
             }
             rv.setTextViewTextSize(R.id.w_number, TypedValue.COMPLEX_UNIT_DIP, size)
-            if (unit.isEmpty()) {
+            setUnit(rv, unit)
+        }
+
+        /** 富卡与横条共用：设置 [R.id.w_unit] 文案，空则隐藏。富卡的数字大小由各渲染处单独控制。 */
+        private fun setUnit(rv: RemoteViews, text: String) {
+            if (text.isEmpty()) {
                 rv.setViewVisibility(R.id.w_unit, View.GONE)
             } else {
                 rv.setViewVisibility(R.id.w_unit, View.VISIBLE)
-                rv.setTextViewText(R.id.w_unit, unit)
+                rv.setTextViewText(R.id.w_unit, text)
             }
         }
 
@@ -352,11 +436,13 @@ class LunarWidgetProvider : AppWidgetProvider() {
             awm: AppWidgetManager,
             widgetId: Int,
             event: CalEvent,
-            birthdayGroup: List<CalEvent>
+            birthdayGroup: List<CalEvent>,
+            compact: Boolean
         ) {
-            val rv = RemoteViews(context.packageName, R.layout.widget_main)
+            val rv = RemoteViews(context.packageName, layoutFor(compact))
             rv.setOnClickPendingIntent(R.id.w_root, configIntent(context, widgetId))
             rv.setViewVisibility(R.id.w_icon, View.GONE)
+            rv.setViewVisibility(R.id.w_kicker, View.GONE)
             applyBadge(rv, event.type)
             val now = ZonedDateTime.now()
             val today = now.toLocalDate()
@@ -367,54 +453,106 @@ class LunarWidgetProvider : AppWidgetProvider() {
                     val remaining = daysUntilNextAnniversary(event, today)
                     val primaryPassed = getAnnivPrimary(context, widgetId) == ANNIV_PASSED
                     val todayIsAnniversary = remaining == 0L
-                    rv.setTextViewText(R.id.w_header, event.title.ifBlank { "纪念日" })
-                    if (!primaryPassed && todayIsAnniversary) {
-                        rv.setViewVisibility(R.id.w_kicker, View.GONE)
-                        setMainValue(rv, "今天", "")
-                    } else {
-                        rv.setViewVisibility(R.id.w_kicker, View.VISIBLE)
-                        rv.setTextViewText(R.id.w_kicker, if (primaryPassed) "已经" else "还有")
-                        setMainValue(rv, (if (primaryPassed) passed else remaining).toString(), "天")
-                    }
-                    val dateText = "${event.year}年${event.month}月${event.day}日"
                     val custom = getCustomText(context, widgetId)
-                    val info = if (custom.isNotBlank()) {
-                        "$custom · $dateText"
-                    } else {
-                        val summary = when {
-                            todayIsAnniversary -> "今天就是纪念日"
-                            primaryPassed -> "还有 $remaining 天"
-                            else -> "已经 $passed 天"
+                    val dateText = "${event.year}年${event.month}月${event.day}日"
+                    rv.setTextViewText(R.id.w_header, event.title.ifBlank { "纪念日" })
+                    if (compact) {
+                        if (!primaryPassed && todayIsAnniversary) {
+                            setMainValue(rv, "今天", "")
+                        } else {
+                            rv.setViewVisibility(R.id.w_kicker, View.VISIBLE)
+                            rv.setTextViewText(R.id.w_kicker, if (primaryPassed) "已经" else "还有")
+                            setMainValue(rv, (if (primaryPassed) passed else remaining).toString(), "天")
                         }
-                        "$summary · $dateText"
+                        val info = if (custom.isNotBlank()) {
+                            "$custom · $dateText"
+                        } else {
+                            val summary = when {
+                                todayIsAnniversary -> "今天就是纪念日"
+                                primaryPassed -> "还有 $remaining 天"
+                                else -> "已经 $passed 天"
+                            }
+                            "$summary · $dateText"
+                        }
+                        setInfo(rv, info)
+                    } else {
+                        if (!primaryPassed && todayIsAnniversary) {
+                            rv.setTextViewText(R.id.w_number, "今天")
+                            setUnit(rv, "")
+                        } else {
+                            rv.setViewVisibility(R.id.w_kicker, View.VISIBLE)
+                            rv.setTextViewText(R.id.w_kicker, if (primaryPassed) "已经" else "还有")
+                            rv.setTextViewText(
+                                R.id.w_number,
+                                (if (primaryPassed) passed else remaining).toString()
+                            )
+                            setUnit(rv, "天")
+                        }
+                        rv.setViewVisibility(R.id.w_secondary, View.VISIBLE)
+                        rv.setTextViewText(
+                            R.id.w_secondary,
+                            custom.ifBlank {
+                                when {
+                                    todayIsAnniversary -> "今天就是纪念日"
+                                    primaryPassed -> "离纪念日还有 $remaining 天"
+                                    else -> "已经走过 $passed 天"
+                                }
+                            }
+                        )
+                        rv.setTextViewText(R.id.w_footer, dateText)
                     }
-                    setInfo(rv, info)
                 }
 
                 EventType.ONCE -> {
                     val next = Occurrences.nextTrigger(event, now)
                     rv.setTextViewText(R.id.w_header, event.title.ifBlank { "日程" })
-                    rv.setViewVisibility(R.id.w_kicker, View.GONE)
-                    if (next == null || !next.isAfter(now)) {
-                        setMainValue(rv, "—", "已结束")
-                        setInfo(rv, "${event.month}月${event.day}日")
-                    } else {
-                        val minutes = java.time.Duration.between(now, next).toMinutes()
-                        val hours = ((minutes + 59) / 60).coerceAtLeast(1)
-                        if (hours < 24) {
-                            setMainValue(rv, hours.toString(), "小时后")
+                    if (compact) {
+                        if (next == null || !next.isAfter(now)) {
+                            setMainValue(rv, "—", "已结束")
+                            setInfo(rv, "${event.month}月${event.day}日")
                         } else {
-                            setMainValue(
+                            val minutes = java.time.Duration.between(now, next).toMinutes()
+                            val hours = ((minutes + 59) / 60).coerceAtLeast(1)
+                            if (hours < 24) {
+                                setMainValue(rv, hours.toString(), "小时后")
+                            } else {
+                                setMainValue(
+                                    rv,
+                                    ChronoUnit.DAYS.between(today, next.toLocalDate()).toString(),
+                                    "天后"
+                                )
+                            }
+                            setInfo(
                                 rv,
-                                ChronoUnit.DAYS.between(today, next.toLocalDate()).toString(),
-                                "天后"
+                                "${next.monthValue}月${next.dayOfMonth}日 " +
+                                    "${Occurrences.weekdayName(next.toLocalDate())} ${event.timeText}"
                             )
                         }
-                        setInfo(
-                            rv,
-                            "${next.monthValue}月${next.dayOfMonth}日 " +
-                                "${Occurrences.weekdayName(next.toLocalDate())} ${event.timeText}"
-                        )
+                    } else {
+                        rv.setViewVisibility(R.id.w_secondary, View.GONE)
+                        if (next == null || !next.isAfter(now)) {
+                            rv.setTextViewText(R.id.w_number, "—")
+                            setUnit(rv, "已结束")
+                            rv.setTextViewText(R.id.w_footer, "${event.month}月${event.day}日")
+                        } else {
+                            val minutes = java.time.Duration.between(now, next).toMinutes()
+                            val hours = ((minutes + 59) / 60).coerceAtLeast(1)
+                            if (hours < 24) {
+                                rv.setTextViewText(R.id.w_number, hours.toString())
+                                setUnit(rv, "小时后")
+                            } else {
+                                rv.setTextViewText(
+                                    R.id.w_number,
+                                    ChronoUnit.DAYS.between(today, next.toLocalDate()).toString()
+                                )
+                                setUnit(rv, "天后")
+                            }
+                            rv.setTextViewText(
+                                R.id.w_footer,
+                                "${next.monthValue}月${next.dayOfMonth}日 " +
+                                    "${Occurrences.weekdayName(next.toLocalDate())} ${event.timeText}"
+                            )
+                        }
                     }
                 }
 
@@ -428,13 +566,6 @@ class LunarWidgetProvider : AppWidgetProvider() {
                         R.id.w_header,
                         if (multi) "哟，在同一天" else event.title.ifBlank { "生日" }
                     )
-                    rv.setViewVisibility(R.id.w_kicker, View.GONE)
-                    when {
-                        days == null -> setMainValue(rv, "—", "")
-                        days == 0L -> setMainValue(rv, "今天", "")
-                        days == 1L -> setMainValue(rv, "明天", "")
-                        else -> setMainValue(rv, days.toString(), "天后")
-                    }
                     val footer = when {
                         !multi && event.type == EventType.YEARLY_LUNAR ->
                             "农历${LunarUtils.monthLabelOf(event.month)}${LunarUtils.dayNameOf(event.day)}"
@@ -445,19 +576,68 @@ class LunarWidgetProvider : AppWidgetProvider() {
 
                         else -> "${event.month}月${event.day}日"
                     }
-                    val summary = if (multi) {
-                        group.take(3).joinToString("、") { item ->
-                            val age = nextDate?.let { item.birthdayAge(it) }
-                            val name = item.title.ifBlank { "生日" }
-                            if (age != null) "$name $age 岁" else name
-                        } + if (group.size > 3) " 等" else ""
+                    if (compact) {
+                        when {
+                            days == null -> setMainValue(rv, "—", "")
+                            days == 0L -> setMainValue(rv, "今天", "")
+                            days == 1L -> setMainValue(rv, "明天", "")
+                            else -> setMainValue(rv, days.toString(), "天后")
+                        }
+                        val summary = if (multi) {
+                            group.take(3).joinToString("、") { item ->
+                                val age = nextDate?.let { item.birthdayAge(it) }
+                                val name = item.title.ifBlank { "生日" }
+                                if (age != null) "$name $age 岁" else name
+                            } + if (group.size > 3) " 等" else ""
+                        } else {
+                            nextDate?.let { event.birthdayAge(it) }?.let { "$it 岁生日" }.orEmpty()
+                        }
+                        setInfo(
+                            rv,
+                            listOf(summary, footer).filter { it.isNotBlank() }.joinToString(" · ")
+                        )
                     } else {
-                        nextDate?.let { event.birthdayAge(it) }?.let { "$it 岁生日" }.orEmpty()
+                        when {
+                            days == null -> {
+                                rv.setTextViewText(R.id.w_number, "—")
+                                setUnit(rv, "")
+                            }
+                            days == 0L -> {
+                                rv.setTextViewText(R.id.w_number, "今天")
+                                setUnit(rv, "")
+                            }
+                            days == 1L -> {
+                                rv.setTextViewText(R.id.w_number, "明天")
+                                setUnit(rv, "")
+                            }
+                            else -> {
+                                rv.setTextViewText(R.id.w_number, days.toString())
+                                setUnit(rv, "天后")
+                            }
+                        }
+                        if (multi) {
+                            // 同日 2~3 人时多占两行，数字与说明各缩小一档，避免 2×2 被裁切
+                            rv.setTextViewTextSize(R.id.w_number, TypedValue.COMPLEX_UNIT_SP, 40f)
+                            rv.setTextViewTextSize(R.id.w_secondary, TypedValue.COMPLEX_UNIT_SP, 11f)
+                            val shown = group.take(3)
+                            val text = shown.joinToString("\n") { item ->
+                                val age = nextDate?.let { item.birthdayAge(it) }
+                                val name = item.title.ifBlank { "生日" }
+                                if (age != null) "$name $age 岁" else name
+                            } + if (group.size > 3) " 等" else ""
+                            rv.setViewVisibility(R.id.w_secondary, View.VISIBLE)
+                            rv.setTextViewText(R.id.w_secondary, text)
+                        } else {
+                            val age = nextDate?.let { event.birthdayAge(it) }
+                            if (age != null) {
+                                rv.setViewVisibility(R.id.w_secondary, View.VISIBLE)
+                                rv.setTextViewText(R.id.w_secondary, "$age 岁生日")
+                            } else {
+                                rv.setViewVisibility(R.id.w_secondary, View.GONE)
+                            }
+                        }
+                        rv.setTextViewText(R.id.w_footer, footer)
                     }
-                    setInfo(
-                        rv,
-                        listOf(summary, footer).filter { it.isNotBlank() }.joinToString(" · ")
-                    )
                 }
             }
             awm.updateAppWidget(widgetId, rv)
@@ -480,9 +660,10 @@ class LunarWidgetProvider : AppWidgetProvider() {
             context: Context,
             awm: AppWidgetManager,
             widgetId: Int,
-            viewType: String
+            viewType: String,
+            compact: Boolean
         ) {
-            val rv = RemoteViews(context.packageName, R.layout.widget_main)
+            val rv = RemoteViews(context.packageName, layoutFor(compact))
             // 日程空状态直接落到「提醒 → 日程」去添加，其余类型先进入配置页
             val openIntent = if (viewType == VIEW_SCHEDULE) {
                 openAppIntent(context, widgetId, reminderSubTab = 0)
@@ -501,8 +682,15 @@ class LunarWidgetProvider : AppWidgetProvider() {
                     else -> "还没有生日"
                 }
             )
-            setInfo(rv, "添加后显示在这里")
-            setMainValue(rv, "＋", "点我添加")
+            if (compact) {
+                setInfo(rv, "添加后显示在这里")
+                setMainValue(rv, "＋", "点我添加")
+            } else {
+                rv.setViewVisibility(R.id.w_secondary, View.GONE)
+                rv.setTextViewText(R.id.w_number, "＋")
+                setUnit(rv, "点我添加")
+                rv.setTextViewText(R.id.w_footer, "在「拾光」里添加后会显示在这里")
+            }
             awm.updateAppWidget(widgetId, rv)
         }
 
