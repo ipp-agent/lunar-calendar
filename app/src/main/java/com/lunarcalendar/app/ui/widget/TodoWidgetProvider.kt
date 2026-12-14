@@ -24,7 +24,7 @@ import java.time.LocalDateTime
 /**
  * 待办小组件：显示未完成的待办，点一行即可在桌面勾选完成；
  * 点标题 / 空状态 / 「还有 N 项」会打开 App 的「提醒 → 待办」页。
- * 支持 2×2 / 2×4 / 4×4，按高度自动决定显示条数（2 / 4 / 6）。
+ * 默认 2×2，可长按拖拽缩为 2×1 横条；按高度自动决定显示条数（2×1 为 1~2 条，2×2 / 2×4 / 4×4 为 2 / 4 / 6）。
  */
 class TodoWidgetProvider : AppWidgetProvider() {
 
@@ -106,9 +106,17 @@ class TodoWidgetProvider : AppWidgetProvider() {
         ) {
             val options = manager.getAppWidgetOptions(widgetId)
             val minHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110)
-            // 头部约 26dp、每行约 30dp，另留 14dp 给「还有 N 项」提示：
-            // 按可用高度自适应行数，最多 6 条。
-            val capacity = ((minHeight - 44) / 30).coerceIn(2, 6)
+            val maxHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 110)
+            // 2×1 横条：min / max 高度都落在 1 行范围（<110dp）；
+            // 无尺寸信息（初次添加 / 老 launcher）时默认按 2×2 处理，保证默认体验。
+            val compact = minHeight in 1..109 && maxHeight in 1..109
+            // 头部约 26dp、每行约 30dp，另留 14dp 给「还有 N 项」提示：按可用高度自适应行数
+            val capacity = if (compact) {
+                // 2×1 高度有限，压缩边距后按 1~2 条计
+                ((minHeight - 20) / 24).coerceIn(1, 2)
+            } else {
+                ((minHeight - 44) / 30).coerceIn(2, 6)
+            }
 
             val todos = TodoRepository.load(context).sortedForDisplay()
             val showDone = AppSettings.todoWidgetShowDone(context)
@@ -118,6 +126,11 @@ class TodoWidgetProvider : AppWidgetProvider() {
             val done = todos.count { it.done }
 
             val rv = RemoteViews(context.packageName, R.layout.widget_todo)
+            if (compact) {
+                // 2×1 横条：压缩上下边距与头部间距，给待办行腾出空间
+                rv.setViewPadding(R.id.todo_root, 12, 4, 12, 4)
+                rv.setViewPadding(R.id.todo_header, 0, 0, 0, 2)
+            }
             rv.setTextViewText(
                 R.id.todo_count,
                 when {
@@ -178,7 +191,7 @@ class TodoWidgetProvider : AppWidgetProvider() {
             }
 
             val overflow = display.size - visible.size
-            if (visible.isNotEmpty() && overflow > 0) {
+            if (visible.isNotEmpty() && overflow > 0 && !compact) {
                 rv.setViewVisibility(R.id.todo_more, View.VISIBLE)
                 rv.setTextViewText(R.id.todo_more, "还有 $overflow 项 ›")
             } else {
