@@ -24,7 +24,8 @@ import java.time.LocalDateTime
 /**
  * 待办小组件：显示未完成的待办，点一行即可在桌面勾选完成；
  * 点标题 / 空状态 / 「还有 N 项」会打开 App 的「提醒 → 待办」页。
- * 默认 2×2，可长按拖拽缩为 2×1 横条；按高度自动决定显示条数（2×1 为 1~2 条，2×2 / 2×4 / 4×4 为 2 / 4 / 6）。
+ * 默认 2×2，可长按拖拽缩为 2×1 横条；按高度自动决定显示条数（2×1 为 1 条，2×2 / 2×4 / 4×4 为 2 / 4 / 6）。
+ * 2×1 使用独立的横条布局 [R.layout.widget_todo_compact]，留出圆角安全边距。
  */
 class TodoWidgetProvider : AppWidgetProvider() {
 
@@ -110,10 +111,10 @@ class TodoWidgetProvider : AppWidgetProvider() {
             // 2×1 横条：min / max 高度都落在 1 行范围（<110dp）；
             // 无尺寸信息（初次添加 / 老 launcher）时默认按 2×2 处理，保证默认体验。
             val compact = minHeight in 1..109 && maxHeight in 1..109
-            // 头部约 26dp、每行约 30dp，另留 14dp 给「还有 N 项」提示：按可用高度自适应行数
+            // 2×1 横条高度只够 1 条待办，头部计数补充剩余/完成状态；
+            // 其余尺寸头部约 26dp、每行约 30dp，另留 14dp 给「还有 N 项」提示，按高度自适应行数
             val capacity = if (compact) {
-                // 2×1 高度有限，压缩边距后按 1~2 条计
-                ((minHeight - 20) / 24).coerceIn(1, 2)
+                1
             } else {
                 ((minHeight - 44) / 30).coerceIn(2, 6)
             }
@@ -125,12 +126,10 @@ class TodoWidgetProvider : AppWidgetProvider() {
             val remaining = todos.count { !it.done }
             val done = todos.count { it.done }
 
-            val rv = RemoteViews(context.packageName, R.layout.widget_todo)
-            if (compact) {
-                // 2×1 横条：压缩上下边距与头部间距，给待办行腾出空间
-                rv.setViewPadding(R.id.todo_root, 12, 4, 12, 4)
-                rv.setViewPadding(R.id.todo_header, 0, 0, 0, 2)
-            }
+            val rv = RemoteViews(
+                context.packageName,
+                if (compact) R.layout.widget_todo_compact else R.layout.widget_todo
+            )
             rv.setTextViewText(
                 R.id.todo_count,
                 when {
@@ -146,13 +145,21 @@ class TodoWidgetProvider : AppWidgetProvider() {
                 rv.setViewVisibility(R.id.todo_empty, View.VISIBLE)
                 rv.setTextViewText(
                     R.id.todo_empty,
-                    if (done > 0) "已全部完成\n点一下查看" else "还没有待办\n点一下添加"
+                    if (compact) {
+                        if (done > 0) "点一下查看" else "点一下添加"
+                    } else {
+                        if (done > 0) "已全部完成\n点一下查看" else "还没有待办\n点一下添加"
+                    }
                 )
             } else {
                 rv.setViewVisibility(R.id.todo_empty, View.GONE)
                 rv.setViewVisibility(R.id.todo_rows, View.VISIBLE)
                 visible.forEachIndexed { index, todo ->
                     val row = RemoteViews(context.packageName, R.layout.widget_todo_row)
+                    if (compact) {
+                        // 2×1 高度有限，行上下只留 2dp
+                        row.setViewPadding(R.id.row_root, 0, 2, 0, 2)
+                    }
                     row.setTextViewText(R.id.row_title, todo.title.ifBlank { "未命名待办" })
                     row.setImageViewResource(
                         R.id.row_check,
@@ -190,18 +197,22 @@ class TodoWidgetProvider : AppWidgetProvider() {
                 }
             }
 
-            val overflow = display.size - visible.size
-            if (visible.isNotEmpty() && overflow > 0 && !compact) {
-                rv.setViewVisibility(R.id.todo_more, View.VISIBLE)
-                rv.setTextViewText(R.id.todo_more, "还有 $overflow 项 ›")
-            } else {
-                rv.setViewVisibility(R.id.todo_more, View.GONE)
-            }
-
             val open = openTodoPageIntent(context, widgetId)
+            // 整张卡片空白处也可点开 App；待办行自身的点击会优先切换完成状态
+            rv.setOnClickPendingIntent(R.id.todo_root, open)
             rv.setOnClickPendingIntent(R.id.todo_header, open)
             rv.setOnClickPendingIntent(R.id.todo_empty, open)
-            rv.setOnClickPendingIntent(R.id.todo_more, open)
+
+            val overflow = display.size - visible.size
+            if (!compact) {
+                if (visible.isNotEmpty() && overflow > 0) {
+                    rv.setViewVisibility(R.id.todo_more, View.VISIBLE)
+                    rv.setTextViewText(R.id.todo_more, "还有 $overflow 项 ›")
+                } else {
+                    rv.setViewVisibility(R.id.todo_more, View.GONE)
+                }
+                rv.setOnClickPendingIntent(R.id.todo_more, open)
+            }
             manager.updateAppWidget(widgetId, rv)
         }
 
