@@ -158,6 +158,57 @@ class LunarLogicTest {
     }
 
     @Test
+    fun yearlySolarEventDoesNotStartBeforeOriginalDate() {
+        val event = CalEvent(
+            title = "未来纪念日",
+            type = EventType.ANNIVERSARY,
+            year = 2027,
+            month = 6,
+            day = 1,
+            timeMinutes = 9 * 60
+        )
+        val from = ZonedDateTime.of(2026, 1, 1, 8, 0, 0, 0, ZoneId.of("Asia/Shanghai"))
+
+        assertEquals(
+            ZonedDateTime.of(2027, 6, 1, 9, 0, 0, 0, ZoneId.of("Asia/Shanghai")),
+            Occurrences.nextTrigger(event, from)
+        )
+        assertEquals(null, Occurrences.previousTrigger(event, from))
+        assertFalse(Occurrences.occursOn(event, LocalDate.of(2026, 6, 1)))
+        assertTrue(Occurrences.occursOn(event, LocalDate.of(2027, 6, 1)))
+        assertTrue(Occurrences.datesIn(event, 2026).isEmpty())
+
+        val advance = AdvanceReminder(daysBefore = 3, timeMinutes = 9 * 60)
+        assertEquals(
+            ZonedDateTime.of(2027, 5, 29, 9, 0, 0, 0, ZoneId.of("Asia/Shanghai")),
+            Occurrences.nextAdvanceTrigger(event, advance, from)
+        )
+        assertEquals(null, Occurrences.previousAdvanceTrigger(event, advance, from))
+    }
+
+    @Test
+    fun yearlyLunarEventDoesNotStartBeforeOriginalDate() {
+        val event = CalEvent(
+            title = "未来生日",
+            type = EventType.YEARLY_LUNAR,
+            year = 2027,
+            month = 10,
+            day = 15,
+            timeMinutes = 9 * 60
+        )
+        val from = ZonedDateTime.of(2026, 1, 1, 8, 0, 0, 0, ZoneId.of("Asia/Shanghai"))
+        val expectedDate = LunarUtils.solarFromLunar(2027, 10, 15)!!
+
+        assertEquals(
+            expectedDate.atTime(9, 0).atZone(from.zone),
+            Occurrences.nextTrigger(event, from)
+        )
+        val previousYearDate = LunarUtils.solarFromLunar(2026, 10, 15)!!
+        assertFalse(Occurrences.occursOn(event, previousYearDate))
+        assertTrue(Occurrences.occursOn(event, expectedDate))
+    }
+
+    @Test
     fun nextTriggerForYearlySolarSkipsToNextYear() {
         val event = CalEvent(
             title = "纪念日",
@@ -335,6 +386,26 @@ class LunarLogicTest {
         val event = CalEvent.fromJson(obj)
         assertTrue(event != null)
         assertTrue(event!!.timeMinutes in 0..(24 * 60 - 1))
+    }
+
+    @Test
+    fun importRejectsImpossibleSolarDate() {
+        val event = CalEvent(
+            title = "无效日期",
+            type = EventType.ONCE,
+            year = 2026,
+            month = 2,
+            day = 31
+        ).toJson()
+        val text = JSONObject().apply {
+            put("app", "lunar-calendar")
+            put("version", 2)
+            put("events", org.json.JSONArray().put(event))
+        }.toString()
+
+        val restored = DataBackup.parseJson(text)
+        assertTrue(restored != null)
+        assertTrue(restored!!.events.isEmpty())
     }
 
     @Test
