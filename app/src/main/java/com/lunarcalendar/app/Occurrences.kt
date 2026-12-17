@@ -31,15 +31,13 @@ object Occurrences {
             EventType.ONCE -> event.anchorDate()?.let { atTime(it, event.timeMinutes, zone) }
 
             EventType.YEARLY_SOLAR,
-            EventType.ANNIVERSARY -> (0..8).asSequence()
-                .map { offset -> safeSolarDate(event.year + offset, event.month, event.day) }
+            EventType.ANNIVERSARY -> yearlyYears(event, from).asSequence()
+                .map { safeSolarDate(it, event.month, event.day) }
                 .map { date -> atTime(date, event.timeMinutes, zone) }
                 .firstOrNull { it.isAfter(from) }
 
-            EventType.YEARLY_LUNAR -> (0..8).asSequence()
-                .mapNotNull { offset ->
-                    LunarUtils.solarFromLunar(event.year + offset, event.month, event.day)
-                }
+            EventType.YEARLY_LUNAR -> yearlyYears(event, from).asSequence()
+                .mapNotNull { LunarUtils.solarFromLunar(it, event.month, event.day) }
                 .map { date -> atTime(date, event.timeMinutes, zone) }
                 .firstOrNull { it.isAfter(from) }
         }
@@ -86,10 +84,10 @@ object Occurrences {
             EventType.ONCE -> event.anchorDate()?.let { listOf(it) } ?: emptyList()
 
             EventType.YEARLY_SOLAR,
-            EventType.ANNIVERSARY -> (minOf(year - 1, event.year)..maxOf(year + 9, event.year + 9))
+            EventType.ANNIVERSARY -> yearlyYears(event, from)
                 .map { safeSolarDate(it, event.month, event.day) }
 
-            EventType.YEARLY_LUNAR -> (minOf(year - 1, event.year)..maxOf(year + 9, event.year + 9))
+            EventType.YEARLY_LUNAR -> yearlyYears(event, from)
                 .mapNotNull { LunarUtils.solarFromLunar(it, event.month, event.day) }
         }
     }
@@ -127,12 +125,8 @@ object Occurrences {
             EventType.YEARLY_SOLAR,
             EventType.ANNIVERSARY -> {
                 var previous: ZonedDateTime? = null
-                for (offset in 0..8) {
-                    val at = atTime(
-                        safeSolarDate(event.year + offset, event.month, event.day),
-                        event.timeMinutes,
-                        zone
-                    )
+                for (year in yearlyYears(event, from)) {
+                    val at = atTime(safeSolarDate(year, event.month, event.day), event.timeMinutes, zone)
                     if (at.isAfter(from)) break
                     previous = at
                 }
@@ -141,8 +135,8 @@ object Occurrences {
 
             EventType.YEARLY_LUNAR -> {
                 var previous: ZonedDateTime? = null
-                for (offset in 0..8) {
-                    val date = LunarUtils.solarFromLunar(event.year + offset, event.month, event.day) ?: break
+                for (year in yearlyYears(event, from)) {
+                    val date = LunarUtils.solarFromLunar(year, event.month, event.day) ?: continue
                     val at = atTime(date, event.timeMinutes, zone)
                     if (at.isAfter(from)) break
                     previous = at
@@ -166,11 +160,14 @@ object Occurrences {
             }.getOrDefault(false)
 
             EventType.YEARLY_SOLAR,
-            EventType.ANNIVERSARY -> safeSolarDate(date.year, event.month, event.day) == date
+            EventType.ANNIVERSARY ->
+                date.year >= event.year && safeSolarDate(date.year, event.month, event.day) == date
 
             EventType.YEARLY_LUNAR -> {
-                val lunarYear = LunarUtils.info(date).lunarYear
-                LunarUtils.solarFromLunar(lunarYear, event.month, event.day) == date
+                if (LunarUtils.info(date).lunarYear < event.year) return false
+                LunarUtils.solarFromLunar(
+                    LunarUtils.info(date).lunarYear, event.month, event.day
+                ) == date
             }
         }
     }
@@ -330,6 +327,13 @@ object Occurrences {
         }
         return current
     }
+
+    /**
+     * 年度事件的候选年：从事件起始年（事件在该年首次发生）一直覆盖到 [from] 之后。
+     * 农历年的公历日期可能落在下一年，所以上界取 from 年 + 1。
+     */
+    private fun yearlyYears(event: CalEvent, from: ZonedDateTime): IntRange =
+        event.year..maxOf(event.year + 8, from.toLocalDate().year + 1)
 
     private fun safeSolarDate(year: Int, month: Int, day: Int): LocalDate {
         val safeMonth = month.coerceIn(1, 12)
