@@ -5,6 +5,7 @@ import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.time.LocalDate
 import java.util.UUID
 
 /** 一份备份文件的内容：提醒事件 + 待办。 */
@@ -82,7 +83,12 @@ object DataBackup {
             event.month in 1..12
         }
         val dayOk = if (lunar) event.day in 1..30 else event.day in 1..31
-        if (!monthOk || !dayOk) return null
+        val dateOk = if (lunar) {
+            LunarUtils.solarFromLunar(event.year, event.month, event.day) != null
+        } else {
+            runCatching { LocalDate.of(event.year, event.month, event.day) }.isSuccess
+        }
+        if (!monthOk || !dayOk || !dateOk) return null
         return event.copy(
             id = event.id.takeIf { SAFE_ID.matches(it) } ?: UUID.randomUUID().toString(),
             title = event.title.trim().take(MAX_TEXT_LENGTH),

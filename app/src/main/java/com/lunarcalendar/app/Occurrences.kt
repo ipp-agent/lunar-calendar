@@ -32,19 +32,16 @@ object Occurrences {
 
             EventType.YEARLY_SOLAR,
             EventType.ANNIVERSARY -> (0..8).asSequence()
-                .map { offset -> safeSolarDate(from.year + offset, event.month, event.day) }
+                .map { offset -> safeSolarDate(event.year + offset, event.month, event.day) }
                 .map { date -> atTime(date, event.timeMinutes, zone) }
                 .firstOrNull { it.isAfter(from) }
 
-            EventType.YEARLY_LUNAR -> {
-                val startLunarYear = LunarUtils.info(from.toLocalDate()).lunarYear
-                (0..8).asSequence()
-                    .mapNotNull { offset ->
-                        LunarUtils.solarFromLunar(startLunarYear + offset, event.month, event.day)
-                    }
-                    .map { date -> atTime(date, event.timeMinutes, zone) }
-                    .firstOrNull { it.isAfter(from) }
-            }
+            EventType.YEARLY_LUNAR -> (0..8).asSequence()
+                .mapNotNull { offset ->
+                    LunarUtils.solarFromLunar(event.year + offset, event.month, event.day)
+                }
+                .map { date -> atTime(date, event.timeMinutes, zone) }
+                .firstOrNull { it.isAfter(from) }
         }
     }
 
@@ -89,14 +86,11 @@ object Occurrences {
             EventType.ONCE -> event.anchorDate()?.let { listOf(it) } ?: emptyList()
 
             EventType.YEARLY_SOLAR,
-            EventType.ANNIVERSARY -> (year - 1..year + 9)
+            EventType.ANNIVERSARY -> (minOf(year - 1, event.year)..maxOf(year + 9, event.year + 9))
                 .map { safeSolarDate(it, event.month, event.day) }
 
-            EventType.YEARLY_LUNAR -> {
-                val base = LunarUtils.info(from.toLocalDate()).lunarYear
-                (base - 1..base + 9)
-                    .mapNotNull { LunarUtils.solarFromLunar(it, event.month, event.day) }
-            }
+            EventType.YEARLY_LUNAR -> (minOf(year - 1, event.year)..maxOf(year + 9, event.year + 9))
+                .mapNotNull { LunarUtils.solarFromLunar(it, event.month, event.day) }
         }
     }
 
@@ -132,20 +126,28 @@ object Occurrences {
 
             EventType.YEARLY_SOLAR,
             EventType.ANNIVERSARY -> {
-                var date = safeSolarDate(from.year, event.month, event.day)
-                if (atTime(date, event.timeMinutes, zone).isAfter(from)) {
-                    date = safeSolarDate(from.year - 1, event.month, event.day)
+                var previous: ZonedDateTime? = null
+                for (offset in 0..8) {
+                    val at = atTime(
+                        safeSolarDate(event.year + offset, event.month, event.day),
+                        event.timeMinutes,
+                        zone
+                    )
+                    if (at.isAfter(from)) break
+                    previous = at
                 }
-                atTime(date, event.timeMinutes, zone)
+                previous
             }
 
             EventType.YEARLY_LUNAR -> {
-                val lunarYear = LunarUtils.info(from.toLocalDate()).lunarYear
-                var date = LunarUtils.solarFromLunar(lunarYear, event.month, event.day)
-                if (date == null || atTime(date, event.timeMinutes, zone).isAfter(from)) {
-                    date = LunarUtils.solarFromLunar(lunarYear - 1, event.month, event.day)
+                var previous: ZonedDateTime? = null
+                for (offset in 0..8) {
+                    val date = LunarUtils.solarFromLunar(event.year + offset, event.month, event.day) ?: break
+                    val at = atTime(date, event.timeMinutes, zone)
+                    if (at.isAfter(from)) break
+                    previous = at
                 }
-                date?.let { atTime(it, event.timeMinutes, zone) }
+                previous
             }
         }
     }
