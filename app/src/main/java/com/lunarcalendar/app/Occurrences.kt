@@ -15,6 +15,8 @@ object Occurrences {
         if (!event.enabled) return null
         val zone = from.zone
         val rule = event.repeat
+        val currentYear = from.toLocalDate().year
+        val lastCandidateYear = maxOf(event.year, currentYear) + 1
         if (rule != null && event.type == EventType.ONCE) {
             val base = event.anchorDate() ?: return null
             var index = repeatIndexOnOrAfter(base, rule, from.toLocalDate())
@@ -31,12 +33,12 @@ object Occurrences {
             EventType.ONCE -> event.anchorDate()?.let { atTime(it, event.timeMinutes, zone) }
 
             EventType.YEARLY_SOLAR,
-            EventType.ANNIVERSARY -> yearlyYears(event, from).asSequence()
+            EventType.ANNIVERSARY -> (maxOf(event.year, currentYear)..lastCandidateYear).asSequence()
                 .map { safeSolarDate(it, event.month, event.day) }
                 .map { date -> atTime(date, event.timeMinutes, zone) }
                 .firstOrNull { it.isAfter(from) }
 
-            EventType.YEARLY_LUNAR -> yearlyYears(event, from).asSequence()
+            EventType.YEARLY_LUNAR -> (maxOf(event.year, currentYear - 1)..lastCandidateYear).asSequence()
                 .mapNotNull { LunarUtils.solarFromLunar(it, event.month, event.day) }
                 .map { date -> atTime(date, event.timeMinutes, zone) }
                 .firstOrNull { it.isAfter(from) }

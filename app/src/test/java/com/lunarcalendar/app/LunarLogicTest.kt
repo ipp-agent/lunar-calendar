@@ -105,6 +105,25 @@ class LunarLogicTest {
     }
 
     @Test
+    fun nextTriggerForLunarBirthdayAtStartOfSolarYear() {
+        val event = CalEvent(
+            title = "腊月生日",
+            type = EventType.YEARLY_LUNAR,
+            year = 1985,
+            month = 12,
+            day = 29,
+            timeMinutes = 9 * 60
+        )
+        val from = ZonedDateTime.of(2026, 1, 1, 8, 0, 0, 0, ZoneId.of("Asia/Shanghai"))
+        val expectedDate = LunarUtils.solarFromLunar(2025, 12, 29)!!
+
+        assertEquals(
+            expectedDate.atTime(9, 0).atZone(from.zone),
+            Occurrences.nextTrigger(event, from)
+        )
+    }
+
+    @Test
     fun lunarBirthdayAgeUsesSolarBirthYear() {
         val event = CalEvent(
             title = "腊月生日",
