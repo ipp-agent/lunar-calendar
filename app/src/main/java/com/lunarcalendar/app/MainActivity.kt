@@ -10,17 +10,24 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -29,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -44,10 +52,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -227,6 +237,7 @@ private fun CalendarApp(
     var editorTarget by remember { mutableStateOf<EditorTarget?>(null) }
     var todoEditorTarget by remember { mutableStateOf<TodoEditorTarget?>(null) }
     var permissionTick by remember { mutableIntStateOf(0) }
+    var reliability by remember { mutableStateOf(ReliabilitySnapshot()) }
     var weekStart by remember { mutableIntStateOf(AppSettings.weekStart(context)) }
     var searchOpen by remember { mutableStateOf(false) }
 
@@ -266,14 +277,14 @@ private fun CalendarApp(
         today = LocalDate.now()
         events = EventRepository.load(context)
         todos = TodoRepository.load(context)
-        ReminderScheduler.rescheduleAll(context, events)
-        TodoScheduler.rescheduleAll(context, todos)
     }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 refreshFromStore()
+                // 补做开机检查、评估权限、按节流做自愈重排；同时启动看门狗
+                reliability = ReliabilityMonitor.onForeground(context)
                 permissionTick++
             }
         }
@@ -282,8 +293,7 @@ private fun CalendarApp(
     }
 
     LaunchedEffect(Unit) {
-        ReminderScheduler.rescheduleAll(context, events)
-        TodoScheduler.rescheduleAll(context, todos)
+        reliability = ReliabilityMonitor.onForeground(context)
         val needsPermission = Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(
                 context,
@@ -294,40 +304,52 @@ private fun CalendarApp(
         }
     }
 
+    // 编辑 / 删除后的取消通知、重排闹钟、刷新组件、自动备份都放到后台队列串行执行，
+    // 避免在主线程做大量 PendingIntent / 文件 IO 造成卡顿；单线程保证多次编辑不串序。
     fun persist(updated: List<CalEvent>) {
+        val previous = events
         val updatedIds = updated.mapTo(HashSet()) { it.id }
-        // 删除或编辑过的日程：收起已经投递的提醒，避免留下点进去找不到的僵尸通知
-        events.forEach { previous ->
-            if (updated.firstOrNull { it.id == previous.id } != previous) {
-                Notifications.cancelEvent(context, previous.id)
-            }
-            // 被删除的日程要同时撤销系统闹钟（含未触发的「稍后提醒」）
-            if (previous.id !in updatedIds) {
-                ReminderScheduler.cancel(context, previous.id)
-            }
-        }
+        val currentTodos = todos
         events = updated
         EventRepository.save(context, updated)
-        ReminderScheduler.rescheduleAll(context, updated)
-        com.lunarcalendar.app.ui.widget.LunarWidgetProvider.forceRefreshAll(context)
-        DataBackup.autoBackup(context, updated, todos)
+        AppWork.run {
+            // 删除或编辑过的日程：收起已经投递的提醒，避免留下点进去找不到的僵尸通知
+            previous.forEach { prev ->
+                if (updated.firstOrNull { it.id == prev.id } != prev) {
+                    Notifications.cancelEvent(context, prev.id)
+                }
+                // 被删除的日程要同时撤销系统闹钟（含未触发的「稍后提醒」）
+                if (prev.id !in updatedIds) {
+                    ReminderScheduler.cancel(context, prev.id)
+                }
+            }
+            ReminderScheduler.rescheduleAll(context, updated)
+            com.lunarcalendar.app.ui.widget.LunarWidgetProvider.forceRefreshAll(context)
+            DataBackup.autoBackup(context, updated, currentTodos)
+            GuardService.refresh(context)
+        }
     }
 
     fun persistTodos(updated: List<TodoItem>) {
+        val previous = todos
         val updatedIds = updated.mapTo(HashSet()) { it.id }
-        todos.forEach { previous ->
-            if (updated.firstOrNull { it.id == previous.id } != previous) {
-                Notifications.cancelTodo(context, previous.id)
-            }
-            if (previous.id !in updatedIds) {
-                TodoScheduler.cancel(context, previous.id)
-            }
-        }
+        val currentEvents = events
         todos = updated
         TodoRepository.save(context, updated)
-        TodoScheduler.rescheduleAll(context, updated)
-        com.lunarcalendar.app.ui.widget.TodoWidgetProvider.forceRefreshAll(context)
-        DataBackup.autoBackup(context, events, updated)
+        AppWork.run {
+            previous.forEach { prev ->
+                if (updated.firstOrNull { it.id == prev.id } != prev) {
+                    Notifications.cancelTodo(context, prev.id)
+                }
+                if (prev.id !in updatedIds) {
+                    TodoScheduler.cancel(context, prev.id)
+                }
+            }
+            TodoScheduler.rescheduleAll(context, updated)
+            com.lunarcalendar.app.ui.widget.TodoWidgetProvider.forceRefreshAll(context)
+            DataBackup.autoBackup(context, currentEvents, updated)
+            GuardService.refresh(context)
+        }
     }
 
     Scaffold(
@@ -408,12 +430,26 @@ private fun CalendarApp(
             }
         }
     ) { innerPadding ->
-        Box(
+        Column(
             Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (tab == 0) {
+            ReliabilityBanner(
+                issues = reliability.issues,
+                onClick = { issue ->
+                    val intent = ReliabilityMonitor.repairIntent(context, issue.kind)
+                    if (runCatching { context.startActivity(intent) }.isFailure) {
+                        tab = 2
+                    }
+                }
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                if (tab == 0) {
                 CalendarScreen(
                     cursor = cursor,
                     selected = selected,
@@ -448,6 +484,21 @@ private fun CalendarApp(
                     onOpenTodo = {
                         tab = 1
                         reminderSubTab = 3
+                    },
+                    onCreateAt = { date, minutes ->
+                        selected = date
+                        cursor = YearMonth.from(date)
+                        editorTarget = EditorTarget(
+                            event = CalEvent(
+                                title = "",
+                                type = EventType.ONCE,
+                                year = date.year,
+                                month = date.monthValue,
+                                day = date.dayOfMonth,
+                                timeMinutes = minutes
+                            ),
+                            isNew = true
+                        )
                     }
                 )
             } else if (tab == 1) {
@@ -483,6 +534,7 @@ private fun CalendarApp(
                     },
                     onSaveAll = { newEvents, newTodos -> persist(newEvents); persistTodos(newTodos) }
                 )
+            }
             }
         }
     }
@@ -549,5 +601,69 @@ private fun CalendarApp(
                 reminderSubTab = 3
             }
         )
+    }
+}
+
+/** 首页顶部的可靠性横幅：任何影响提醒送达的问题都会出现在这里，点击直接跳到修复入口。 */
+@Composable
+private fun ReliabilityBanner(issues: List<ReliabilityIssue>, onClick: (ReliabilityIssue) -> Unit) {
+    if (issues.isEmpty()) return
+    val primary = issues.firstOrNull { it.blocking } ?: issues.first()
+    val blocking = issues.any { it.blocking }
+    val container = if (blocking) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.secondaryContainer
+    }
+    val content = if (blocking) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    Surface(
+        color = container,
+        contentColor = content,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick(primary) }
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Filled.Warning,
+                contentDescription = null,
+                tint = content,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = if (issues.size > 1) {
+                        "${primary.title}（另有 ${issues.size - 1} 项）"
+                    } else {
+                        primary.title
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = primary.detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "去修复",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = content
+            )
+        }
     }
 }

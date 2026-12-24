@@ -92,7 +92,8 @@ object DataBackup {
         return event.copy(
             id = event.id.takeIf { SAFE_ID.matches(it) } ?: UUID.randomUUID().toString(),
             title = event.title.trim().take(MAX_TEXT_LENGTH),
-            note = event.note.trim().take(MAX_TEXT_LENGTH)
+            note = event.note.trim().take(MAX_TEXT_LENGTH),
+            endTimeMinutes = event.endTimeMinutes?.takeIf { it > event.timeMinutes && it < 24 * 60 }
         )
     }
 

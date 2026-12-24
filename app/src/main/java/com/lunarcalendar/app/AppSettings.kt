@@ -14,6 +14,19 @@ object AppSettings {
     private const val KEY_ACCENT = "accent"
     private const val KEY_TODO_WIDGET_SHOW_DONE = "todo_widget_show_done"
     private const val KEY_BATTERY_ACK = "battery_optimization_ack"
+    private const val KEY_GUARD_ENABLED = "guard_service_enabled"
+
+    /** 可选的后台守护服务（常驻低优先级通知），默认关闭。 */
+    fun guardEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_GUARD_ENABLED, false)
+
+    fun setGuardEnabled(context: Context, value: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_GUARD_ENABLED, value)
+            .apply()
+    }
 
     /** 待办小组件是否同时显示已完成条目（默认只显示未完成）。 */
     fun todoWidgetShowDone(context: Context): Boolean =

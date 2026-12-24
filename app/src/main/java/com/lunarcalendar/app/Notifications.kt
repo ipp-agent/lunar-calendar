@@ -1,6 +1,7 @@
 package com.lunarcalendar.app
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -17,7 +18,12 @@ import java.time.temporal.ChronoUnit
 
 /** 本地通知，不经过 FCM / 任何推送通道。 */
 object Notifications {
-    private const val CHANNEL_ID = "calendar_reminders"
+    const val CHANNEL_ID = "calendar_reminders"
+    /** 可靠性告警独立渠道：提醒渠道被静音时仍能通过这里告知用户。 */
+    const val ALERT_CHANNEL_ID = "reliability_alerts"
+    /** 后台守护服务的低优先级常驻通知。 */
+    const val GUARD_CHANNEL_ID = "reminder_guard"
+    private const val TAG_RELIABILITY = "reliability"
 
     fun ensureChannel(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -32,18 +38,65 @@ object Notifications {
             }
             manager.createNotificationChannel(channel)
         }
+        if (manager.getNotificationChannel(ALERT_CHANNEL_ID) == null) {
+            val alert = NotificationChannel(
+                ALERT_CHANNEL_ID,
+                "提醒可靠性告警",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "通知权限被关闭、精确闹钟被撤销等问题时提醒你及时修复"
+                enableVibration(true)
+            }
+            manager.createNotificationChannel(alert)
+        }
+        if (manager.getNotificationChannel(GUARD_CHANNEL_ID) == null) {
+            val guard = NotificationChannel(
+                GUARD_CHANNEL_ID,
+                "后台守护",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "开启「后台守护」后常驻显示下一条提醒，保持应用不被系统清理"
+                setShowBadge(false)
+                enableVibration(false)
+                setSound(null, null)
+            }
+            manager.createNotificationChannel(guard)
+        }
     }
 
-    fun showReminder(context: Context, event: CalEvent, targetDate: LocalDate = LocalDate.now()) {
-        if (Build.VERSION.SDK_INT >= 33 &&
+    /** 应用级通知开关与指定渠道是否都可用。 */
+    private fun canPost(context: Context, channelId: String): Boolean {
+        ensureChannel(context)
+        if (!hasPostPermission(context)) return false
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        val channel = manager.getNotificationChannel(channelId) ?: return false
+        return channel.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    /** 提醒渠道当前是否可用；不可用时调用方应记录「提醒未弹出」。 */
+    fun canPostReminder(context: Context): Boolean = canPost(context, CHANNEL_ID)
+
+    private fun hasPostPermission(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-        ensureChannel(context)
+            ) == PackageManager.PERMISSION_GRANTED
+
+    /** 统一发包入口：显式校验 Android 13+ 通知运行时权限，并兜底捕获系统拒绝。 */
+    @SuppressLint("MissingPermission")
+    private fun post(context: Context, tag: String?, id: Int, notification: android.app.Notification): Boolean {
+        if (!hasPostPermission(context)) return false
+        return runCatching {
+            val manager = NotificationManagerCompat.from(context)
+            if (tag == null) manager.notify(id, notification) else manager.notify(tag, id, notification)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun showReminder(context: Context, event: CalEvent, targetDate: LocalDate = LocalDate.now()): Boolean {
+        if (!canPost(context, CHANNEL_ID)) return false
         val daysAhead = ChronoUnit.DAYS.between(LocalDate.now(), targetDate).toInt()
         val lunar = LunarUtils.info(targetDate)
         val dayText = when {
@@ -52,7 +105,7 @@ object Notifications {
             else -> "已过期"
         }
         val detail = buildString {
-            append("$dayText ${targetDate.monthValue}月${targetDate.dayOfMonth}日 ${event.timeText}")
+            append("$dayText ${targetDate.monthValue}月${targetDate.dayOfMonth}日 ${event.timeRangeText}")
             append(" · 农历${lunar.monthLabel}${lunar.dayName}")
             if (event.note.isNotBlank()) {
                 append("\n")
@@ -86,22 +139,12 @@ object Notifications {
             .addAction(0, "明天 9:00", snoozeIntent(context, eventId = event.id, todoId = null, minutes = minutesUntilNextMorning(), targetDate = targetDate))
             .build()
 
-        runCatching {
-            // 以事件 id 作为 tag：不同事件的通知互不覆盖，避免 hashCode 碰撞时互相替换。
-            NotificationManagerCompat.from(context).notify(event.id, 0, notification)
-        }
+        // 以事件 id 作为 tag：不同事件的通知互不覆盖，避免 hashCode 碰撞时互相替换。
+        return post(context, event.id, 0, notification)
     }
 
-    fun showTodo(context: Context, todo: TodoItem) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-        ensureChannel(context)
+    fun showTodo(context: Context, todo: TodoItem): Boolean {
+        if (!canPost(context, CHANNEL_ID)) return false
         val due = todo.dueAt
         val detail = buildString {
             if (due != null) append("${due.monthValue}月${due.dayOfMonth}日 %02d:%02d".format(due.hour, due.minute))
@@ -137,9 +180,101 @@ object Notifications {
             .addAction(0, "明天 9:00", snoozeIntent(context, eventId = null, todoId = todo.id, minutes = minutesUntilNextMorning()))
             .build()
 
-        runCatching {
-            NotificationManagerCompat.from(context).notify("todo:${todo.id}", 0, notification)
+        return post(context, "todo:${todo.id}", 0, notification)
+    }
+
+    /**
+     * 可靠性告警：优先走独立告警渠道；告警渠道被关时退回提醒渠道；两者都不可用则返回 false。
+     * 同 id 的通知只保留一条，重复调用是幂等的。
+     */
+    fun showReliabilityAlert(
+        context: Context,
+        id: String,
+        title: String,
+        text: String,
+        repair: Intent?
+    ): Boolean {
+        ensureChannel(context)
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        val alertOk = manager.getNotificationChannel(ALERT_CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
+        val reminderOk = manager.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
+        val channel = when {
+            alertOk -> ALERT_CHANNEL_ID
+            reminderOk -> CHANNEL_ID
+            else -> return false
         }
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_WIDGET_TAB, 2)
+        }
+        val contentIntent = repair?.let { intent ->
+            PendingIntent.getActivity(
+                context,
+                "repair:$id".hashCode(),
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } ?: PendingIntent.getActivity(
+            context,
+            "open:$id".hashCode(),
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(contentIntent)
+        if (repair != null) {
+            val repairPending = PendingIntent.getActivity(
+                context,
+                "repair-action:$id".hashCode(),
+                repair,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "去修复", repairPending)
+        }
+        return post(context, TAG_RELIABILITY, id.hashCode(), builder.build())
+    }
+
+    /** 收起所有可靠性告警（权限恢复或用户已处理时调用）。 */
+    fun cancelReliabilityAlerts(context: Context) {
+        runCatching {
+            val manager = NotificationManagerCompat.from(context)
+            ReliabilityIssueKind.entries.forEach { kind ->
+                manager.cancel(TAG_RELIABILITY, kind.name.hashCode())
+            }
+        }
+    }
+
+    /** 设置页「发送测试通知」：走真实提醒渠道，验证权限、渠道与通知展示是否正常。 */
+    fun showTestNotification(context: Context): Boolean {
+        if (!canPost(context, CHANNEL_ID)) return false
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            "test".hashCode(),
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("测试提醒")
+            .setContentText("通知正常：到点提醒会像这样弹出")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent)
+            .build()
+        return post(context, "test", 0, notification)
     }
 
     /** 收起某条日程提醒（删除/编辑事件后避免留下僵尸通知）。 */

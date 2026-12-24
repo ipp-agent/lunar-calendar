@@ -116,6 +116,15 @@ fun EventEditorDialog(
     var advances by remember(original.id) { mutableStateOf(original.advanceReminders) }
     var showAdvanceAdder by remember(original.id) { mutableStateOf(false) }
     var timeMinutes by remember(original.id) { mutableIntStateOf(original.timeMinutes) }
+    var endEnabled by remember(original.id) {
+        mutableStateOf((original.endTimeMinutes ?: 0) > original.timeMinutes)
+    }
+    var endMinutes by remember(original.id) {
+        mutableIntStateOf(
+            original.endTimeMinutes?.takeIf { it > original.timeMinutes }
+                ?: (original.timeMinutes + 60).coerceAtMost(23 * 60 + 59)
+        )
+    }
     var note by remember(original.id) { mutableStateOf(original.note) }
     var enabled by remember(original.id) { mutableStateOf(original.enabled) }
     var typeMenu by remember(original.id) { mutableStateOf(false) }
@@ -124,6 +133,11 @@ fun EventEditorDialog(
     var repeatRule by remember(original.id) { mutableStateOf(original.repeat) }
     var repeatMenu by remember(original.id) { mutableStateOf(false) }
 
+    val pendingEnd: Int? = if (type == EventType.ONCE && endEnabled && endMinutes > timeMinutes) {
+        endMinutes
+    } else {
+        null
+    }
     val pending = if (type == EventType.YEARLY_LUNAR) {
         original.copy(
             title = title.trim(),
@@ -136,7 +150,8 @@ fun EventEditorDialog(
             enabled = enabled,
             color = color,
             advanceReminders = advances,
-            repeat = if (type == EventType.ONCE) repeatRule else null
+            repeat = if (type == EventType.ONCE) repeatRule else null,
+            endTimeMinutes = pendingEnd
         )
     } else {
         original.copy(
@@ -150,7 +165,8 @@ fun EventEditorDialog(
             enabled = enabled,
             color = color,
             advanceReminders = advances,
-            repeat = if (type == EventType.ONCE) repeatRule else null
+            repeat = if (type == EventType.ONCE) repeatRule else null,
+            endTimeMinutes = pendingEnd
         )
     }
 
@@ -335,14 +351,69 @@ fun EventEditorDialog(
                         TimePickerDialog(
                             context,
                             { _, hour, minute ->
-                                timeMinutes = hour * 60 + minute
+                                val picked = hour * 60 + minute
+                                timeMinutes = picked
+                                // 开始时间晚于结束时间时自动把结束时间顺延 1 小时
+                                if (endMinutes <= picked) {
+                                    endMinutes = (picked + 60).coerceAtMost(23 * 60 + 59)
+                                }
                             },
                             timeMinutes / 60,
                             timeMinutes % 60,
                             true
                         ).show()
                     }) {
-                        Text("%02d:%02d".format(timeMinutes / 60, timeMinutes % 60))
+                        Text(formatMinutes(timeMinutes))
+                    }
+                }
+
+                if (type == EventType.ONCE) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "结束时间",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.width(52.dp)
+                        )
+                        Switch(
+                            checked = endEnabled,
+                            onCheckedChange = { checked ->
+                                endEnabled = checked
+                                if (checked && endMinutes <= timeMinutes) {
+                                    endMinutes = (timeMinutes + 60).coerceAtMost(23 * 60 + 59)
+                                }
+                            }
+                        )
+                        if (endEnabled) {
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(onClick = {
+                                TimePickerDialog(
+                                    context,
+                                    { _, hour, minute ->
+                                        endMinutes = (hour * 60 + minute)
+                                            .coerceAtLeast(timeMinutes + 15)
+                                            .coerceAtMost(23 * 60 + 59)
+                                    },
+                                    endMinutes / 60,
+                                    endMinutes % 60,
+                                    true
+                                ).show()
+                            }) {
+                                Text(formatMinutes(endMinutes))
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            val duration = (endMinutes - timeMinutes).coerceAtLeast(0)
+                            Text(
+                                text = if (duration >= 60) {
+                                    val h = duration / 60
+                                    val m = duration % 60
+                                    if (m > 0) "${h}小时${m}分" else "${h}小时"
+                                } else {
+                                    "${duration}分钟"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 

@@ -7,6 +7,11 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 看门狗/开机重排期间持有短暂 WakeLock，保证闹钟排完再休眠 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 可选「后台守护」前台服务（用户可在设置页开启/关闭） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <application
         android:allowBackup="true"
@@ -38,11 +43,29 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
+
+        <!-- 看门狗：无法被外部触发，只由本应用的 PendingIntent 投递 -->
+        <receiver
+            android:name=".HealthCheckReceiver"
+            android:exported="false" />
+
+        <!-- 可选后台守护服务：常驻低优先级通知，重启后随开机广播自动恢复 -->
+        <service
+            android:name=".GuardService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="calendar_reminder_guard" />
+        </service>
 
         <activity
             android:name=".ui.widget.LunarWidgetConfigActivity"

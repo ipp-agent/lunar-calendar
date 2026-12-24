@@ -296,7 +296,7 @@ private fun ReminderCard(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "${Occurrences.ruleText(event)} · ${event.timeText}",
+                    text = "${Occurrences.ruleText(event)} · ${event.timeRangeText}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

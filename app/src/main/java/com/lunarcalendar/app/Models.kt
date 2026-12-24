@@ -8,6 +8,19 @@ import java.util.UUID
 /** 提醒名称、待办内容与备注的最大字数。 */
 const val MAX_TEXT_LENGTH = 50
 
+/** 一天中的分钟数 → "HH:mm"，避免 `String.format` 在列表 / 月视图里反复创建 Formatter。 */
+fun formatMinutes(minutes: Int): String {
+    val clamped = minutes.coerceIn(0, 24 * 60 - 1)
+    val hour = clamped / 60
+    val minute = clamped % 60
+    val text = StringBuilder(5)
+    if (hour < 10) text.append('0')
+    text.append(hour).append(':')
+    if (minute < 10) text.append('0')
+    text.append(minute)
+    return text.toString()
+}
+
 /**
  * 事件/提醒的预设颜色（ARGB int）。
  * 主题 null 时用日历主色；用户可选 8 个预设色。
@@ -87,10 +100,28 @@ data class CalEvent(
     /** 提前提醒列表（最多 7 条，分别对应 1~7 天前）。 */
     val advanceReminders: List<AdvanceReminder> = emptyList(),
     /** 自定义重复规则；仅对 [EventType.ONCE] 生效，null 表示不重复。 */
-    val repeat: RepeatRule? = null
+    val repeat: RepeatRule? = null,
+    /** 结束时间（当天 0 点起的分钟数）；null 或 <= [timeMinutes] 表示不设时长。 */
+    val endTimeMinutes: Int? = null
 ) {
     val timeText: String
-        get() = "%02d:%02d".format(timeMinutes / 60, timeMinutes % 60)
+        get() = formatMinutes(timeMinutes)
+
+    /** 结束时刻文本；未设置或早于开始时间时为 null。 */
+    val endTimeText: String?
+        get() = endTimeMinutes?.takeIf { it > timeMinutes && it < 24 * 60 }?.let(::formatMinutes)
+
+    /** "09:00–10:30" 或只有开始时间 "09:00"。 */
+    val timeRangeText: String
+        get() = endTimeText?.let { "$timeText–$it" } ?: timeText
+
+    /** 时间轴排布用的结束分钟：未设时长时默认占 1 小时，至少 15 分钟。 */
+    val effectiveEndMinutes: Int
+        get() {
+            val start = timeMinutes.coerceIn(0, 24 * 60 - 1)
+            val fallback = (start + 60).coerceAtMost(24 * 60)
+            return (endTimeMinutes?.takeIf { it > start } ?: fallback).coerceAtMost(24 * 60)
+        }
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -103,6 +134,7 @@ data class CalEvent(
         put("note", note)
         put("enabled", enabled)
         color?.let { put("color", it) }
+        endTimeMinutes?.takeIf { it > timeMinutes }.let { if (it != null) put("end", it) }
         repeat?.let { put("rep", JSONObject().put("u", it.unit.name).put("n", it.interval)) }
         if (advanceReminders.isNotEmpty()) {
             put("advance", JSONArray().apply {
@@ -132,6 +164,12 @@ data class CalEvent(
                     )
                 }.getOrNull()
             }
+            val time = obj.optInt("time", 9 * 60).coerceIn(0, 24 * 60 - 1)
+            val end = if (obj.has("end") && !obj.isNull("end")) {
+                obj.optInt("end", -1).takeIf { it > time && it < 24 * 60 }
+            } else {
+                null
+            }
             CalEvent(
                 id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
                 title = obj.optString("title"),
@@ -139,12 +177,13 @@ data class CalEvent(
                 year = obj.optInt("year"),
                 month = obj.optInt("month"),
                 day = obj.optInt("day"),
-                timeMinutes = obj.optInt("time", 9 * 60).coerceIn(0, 24 * 60 - 1),
+                timeMinutes = time,
                 note = obj.optString("note"),
                 enabled = obj.optBoolean("enabled", true),
                 color = if (obj.has("color") && !obj.isNull("color")) obj.optInt("color") else null,
                 advanceReminders = advance,
-                repeat = repeat
+                repeat = repeat,
+                endTimeMinutes = end
             )
         }.getOrNull()
     }

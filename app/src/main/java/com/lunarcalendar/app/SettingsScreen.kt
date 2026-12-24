@@ -1,13 +1,8 @@
 package com.lunarcalendar.app
 
 import android.app.Activity
-import android.app.AlarmManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,7 +47,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.app.NotificationManagerCompat
 
 @Composable
 fun SettingsScreen(
@@ -150,22 +145,16 @@ private fun AppearanceCard(
 private fun ReliabilityCard(permissionTick: Int) {
     val context = LocalContext.current
     val activity = context as? Activity
+    var localTick by remember { mutableIntStateOf(0) }
+    val snapshot = remember(permissionTick, localTick) { ReliabilityMonitor.snapshot(context) }
+    val oem = remember { OemCompat.current() }
     var hideRecents by remember { mutableStateOf(AppSettings.excludeFromRecents(context)) }
-    val notificationsOn = remember(permissionTick) {
-        NotificationManagerCompat.from(context).areNotificationsEnabled()
-    }
-    val exactAlarmOn = remember(permissionTick) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            true
-        } else {
-            context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
-        }
-    }
-    val batteryFree = remember(permissionTick) {
-        context.getSystemService(PowerManager::class.java)
-            .isIgnoringBatteryOptimizations(context.packageName)
-    }
     var batteryAck by remember { mutableStateOf(AppSettings.batteryOptimizationAck(context)) }
+    var guardOn by remember(permissionTick, localTick) { mutableStateOf(AppSettings.guardEnabled(context)) }
+
+    fun open(intent: android.content.Intent) {
+        runCatching { context.startActivity(intent) }
+    }
 
     Card(
         Modifier.fillMaxWidth(),
@@ -179,7 +168,7 @@ private fun ReliabilityCard(permissionTick: Int) {
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "提醒走系统本地闹钟，不需要网络或推送服务，App 挂在后台即可。以下三项建议全部允许。",
+                text = "提醒走系统本地闹钟，不需要网络或推送服务。以下状态会自动检测，任何一项失效都会在首页横幅和通知栏提示你。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -187,18 +176,26 @@ private fun ReliabilityCard(permissionTick: Int) {
                 Modifier.padding(vertical = 6.dp),
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
             )
-            PermissionRow("通知权限", notificationsOn) { openAppNotificationSettings(context) }
-            PermissionRow("精确闹钟", exactAlarmOn) { openExactAlarmSettings(context) }
+            PermissionRow("通知权限", snapshot.notificationsEnabled) {
+                open(ReliabilityMonitor.repairIntent(context, ReliabilityIssueKind.NOTIFICATION_OFF))
+            }
+            PermissionRow("提醒通知渠道", snapshot.reminderChannelEnabled) {
+                open(ReliabilityMonitor.repairIntent(context, ReliabilityIssueKind.CHANNEL_OFF))
+            }
+            PermissionRow("精确闹钟", snapshot.exactAlarmAllowed) {
+                open(ReliabilityMonitor.repairIntent(context, ReliabilityIssueKind.EXACT_ALARM_OFF))
+            }
+            val batteryOk = snapshot.batteryUnrestricted || batteryAck
             PermissionRow(
                 "忽略电池优化",
-                batteryFree || batteryAck,
+                batteryOk,
                 statusText = when {
-                    batteryFree -> "已允许"
+                    snapshot.batteryUnrestricted -> "已允许"
                     batteryAck -> "已手动确认"
                     else -> "去开启"
                 }
             ) { openBatterySettings(context) }
-            if (!batteryFree && !batteryAck) {
+            if (!snapshot.batteryUnrestricted && !batteryAck) {
                 TextButton(
                     onClick = {
                         batteryAck = true
@@ -213,6 +210,120 @@ private fun ReliabilityCard(permissionTick: Int) {
                     )
                 }
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PermissionRow(
+                    "后台活动",
+                    !snapshot.backgroundRestricted,
+                    statusText = if (snapshot.backgroundRestricted) "已受限" else "正常"
+                ) { open(ReliabilityMonitor.repairIntent(context, ReliabilityIssueKind.BACKGROUND_RESTRICTED)) }
+            }
+            PermissionRow(
+                "自启动",
+                !snapshot.autostartMissed,
+                statusText = when {
+                    snapshot.autostartMissed -> "本次开机未生效"
+                    snapshot.lastWatchdogAt > 0L -> "已生效"
+                    else -> "去设置"
+                }
+            ) {
+                OemCompat.openAutostart(context)
+                localTick++
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = if (oem.isKnown) "检测到 ${oem.label}：${oem.tips}" else oem.tips,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (snapshot.autostartMissed) {
+                TextButton(
+                    onClick = {
+                        ReliabilityMonitor.dismissAutostartMissed(context)
+                        localTick++
+                    },
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    Text("知道了，本次开机已自动补排", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+
+            HorizontalDivider(
+                Modifier.padding(vertical = 6.dp),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "后台守护（常驻通知）",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "开启后显示一条低优先级常驻通知，展示下一条提醒并保持进程存活；重启后自动恢复。提醒本身不依赖它也能送达。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = guardOn,
+                    onCheckedChange = { value ->
+                        guardOn = value
+                        AppSettings.setGuardEnabled(context, value)
+                        GuardService.sync(context)
+                        localTick++
+                    }
+                )
+            }
+
+            HorizontalDivider(
+                Modifier.padding(vertical = 6.dp),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val ok = Notifications.showTestNotification(context)
+                        Toast.makeText(
+                            context,
+                            if (ok) "已发送测试通知，请留意通知栏" else "发送失败：请先开启通知权限与提醒渠道",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        localTick++
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("发送测试通知") }
+                OutlinedButton(
+                    onClick = {
+                        AppWork.run {
+                            ReliabilityMonitor.onSystemEvent(context.applicationContext, "manual")
+                            AppWork.onMain { localTick++ }
+                        }
+                        Toast.makeText(context, "已重新排期并完成自检", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("立即自检") }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = buildString {
+                    append(
+                        if (snapshot.lastWatchdogAt <= 0L) "看门狗尚未运行"
+                        else "最近自检：${relativeTimeText(snapshot.lastWatchdogAt)}"
+                    )
+                    if (snapshot.blockedReminders > 0) append(" · 有 ${snapshot.blockedReminders} 条提醒被拦截")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
             HorizontalDivider(
                 Modifier.padding(vertical = 6.dp),
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
@@ -244,6 +355,16 @@ private fun ReliabilityCard(permissionTick: Int) {
                 )
             }
         }
+    }
+}
+
+private fun relativeTimeText(timestamp: Long): String {
+    val diff = (System.currentTimeMillis() - timestamp).coerceAtLeast(0L)
+    return when {
+        diff < 60_000L -> "刚刚"
+        diff < 3_600_000L -> "${diff / 60_000L} 分钟前"
+        diff < 86_400_000L -> "${diff / 3_600_000L} 小时前"
+        else -> "${diff / 86_400_000L} 天前"
     }
 }
 
@@ -329,7 +450,7 @@ private fun DataBackupCard(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "当前共 ${events.size} 条提醒、${todos.size} 条待办",
+                text = "当前共有 ${events.size} 条提醒、${todos.size} 条待办",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -547,32 +668,16 @@ private fun PermissionRow(
     }
 }
 
-private fun openAppNotificationSettings(context: Context) {
-    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { context.startActivity(intent) }
-}
-
-private fun openExactAlarmSettings(context: Context) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-    val intent = Intent(
-        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-        Uri.parse("package:${context.packageName}")
-    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { context.startActivity(intent) }
-}
-
 private fun openBatterySettings(context: Context) {
     // 优先直接弹出本应用的「不限制电池使用」确认框；
     // 部分系统没有这个入口时再退回到电池优化列表。
-    val direct = Intent(
-        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-        Uri.parse("package:${context.packageName}")
-    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val direct = android.content.Intent(
+        android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        android.net.Uri.parse("package:${context.packageName}")
+    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
     if (runCatching { context.startActivity(direct) }.isFailure) {
-        val list = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val list = android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(list) }
     }
 }

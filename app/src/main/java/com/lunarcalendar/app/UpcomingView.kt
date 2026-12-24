@@ -146,7 +146,7 @@ fun UpcomingView(
 @Composable
 private fun UpcomingRow(item: UpcomingItem, onClick: () -> Unit) {
     val timeText = when (item) {
-        is UpcomingItem.EventItem -> item.event.timeText
+        is UpcomingItem.EventItem -> item.event.timeRangeText
         is UpcomingItem.TodoRow -> item.todo.dueAt?.format(TIME_FORMAT) ?: ""
     }
     val color = when (item) {

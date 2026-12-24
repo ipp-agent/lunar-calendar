@@ -23,11 +23,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -58,12 +58,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import kotlin.math.abs
 import androidx.compose.ui.graphics.Color as ComposeColor
+
+private val MonthCellHeight = 66.dp
 
 @Composable
 fun CalendarScreen(
@@ -79,9 +83,12 @@ fun CalendarScreen(
     onYearChange: (Int) -> Unit,
     onEditEvent: (CalEvent) -> Unit,
     onDeleteEvent: (CalEvent) -> Unit,
-    onOpenTodo: () -> Unit
+    onOpenTodo: () -> Unit,
+    onCreateAt: (LocalDate, Int) -> Unit
 ) {
+    // 只保留启用的事件；按年缓存的索引供月/年/周/日视图共享，避免每次重组重复扫描全部事件
     val enabledEvents = remember(events) { events.filter { it.enabled } }
+    val eventIndex = remember(enabledEvents) { EventIndex(enabledEvents) }
     val startMonth = remember { YearMonth.of(MIN_YEAR, 1) }
     val pageCount = (MAX_YEAR - MIN_YEAR + 1) * 12
     val pagerState = rememberPagerState(
@@ -90,7 +97,41 @@ fun CalendarScreen(
     ) { pageCount }
 
     var viewMode by rememberSaveable { mutableIntStateOf(0) }
-    // 0 = 月视图, 1 = 年视图, 2 = 周视图, 3 = 日视图
+    // 0 = 月视图, 1 = 年视图, 2 = 周视图, 3 = 日视图, 4 = 近期
+
+    // 在后台线程预热相邻月份的农历信息，滑动月视图 / 切换视图时不在渲染帧里首次计算农历
+    LaunchedEffect(cursor, selected, viewMode) {
+        withContext(Dispatchers.Default) {
+            runCatching {
+                val start: LocalDate
+                val end: LocalDate
+                when (viewMode) {
+                    0 -> {
+                        start = cursor.minusMonths(1).atDay(1).minusDays(7)
+                        end = cursor.plusMonths(2).atEndOfMonth().plusDays(7)
+                    }
+                    1 -> {
+                        start = LocalDate.of((cursor.year - 1).coerceAtLeast(MIN_YEAR), 1, 1)
+                        end = LocalDate.of((cursor.year + 1).coerceAtMost(MAX_YEAR), 12, 31)
+                    }
+                    2 -> {
+                        start = selected.minusDays(14)
+                        end = selected.plusDays(14)
+                    }
+                    3 -> {
+                        start = selected.minusDays(7)
+                        end = selected.plusDays(7)
+                    }
+                    else -> return@runCatching
+                }
+                var date = start
+                while (!date.isAfter(end)) {
+                    LunarUtils.info(date)
+                    date = date.plusDays(1)
+                }
+            }
+        }
+    }
 
     // 月视图才同步月分页；年/周/日视图选择日期时不能让隐藏的月分页把月份回写
     LaunchedEffect(cursor, viewMode) {
@@ -115,42 +156,8 @@ fun CalendarScreen(
         }
     }
 
-    // 周视图分页：默认以周一为起点，可在设置中改为周日
+    // 周视图起始日：默认以周一为起点，可在设置中改为周日
     val firstWeekday = if (weekStart == 0) java.time.DayOfWeek.MONDAY else java.time.DayOfWeek.SUNDAY
-    val weekAnchor = startMonth.atDay(1)
-        .with(TemporalAdjusters.previousOrSame(firstWeekday))
-    val weekPageCount = (MAX_YEAR - MIN_YEAR + 1) * 54 + 2
-    val weekPagerState = rememberPagerState(
-        initialPage = ChronoUnit.WEEKS.between(
-            weekAnchor,
-            selected.with(TemporalAdjusters.previousOrSame(firstWeekday))
-        ).toInt().coerceIn(0, weekPageCount - 1)
-    ) { weekPageCount }
-    LaunchedEffect(selected, viewMode) {
-        if (viewMode != 2) return@LaunchedEffect
-        val target = ChronoUnit.WEEKS.between(
-            weekAnchor,
-            selected.with(TemporalAdjusters.previousOrSame(firstWeekday))
-        ).toInt().coerceIn(0, weekPageCount - 1)
-        if (weekPagerState.currentPage != target) weekPagerState.scrollToPage(target)
-    }
-
-    // 日视图分页
-    val dayPageCount = ChronoUnit.DAYS.between(
-        startMonth.atDay(1).minusYears(10),
-        YearMonth.of(MAX_YEAR, 12).atDay(31).plusYears(10)
-    ).toInt() + 1
-    val dayStartDate = startMonth.atDay(1).minusYears(10)
-    val dayPagerState = rememberPagerState(
-        initialPage = ChronoUnit.DAYS.between(dayStartDate, selected).toInt()
-            .coerceIn(0, dayPageCount - 1)
-    ) { dayPageCount }
-    LaunchedEffect(selected, viewMode) {
-        if (viewMode != 3) return@LaunchedEffect
-        val target = ChronoUnit.DAYS.between(dayStartDate, selected).toInt()
-            .coerceIn(0, dayPageCount - 1)
-        if (dayPagerState.currentPage != target) dayPagerState.scrollToPage(target)
-    }
 
     var showMonthPicker by rememberSaveable { mutableStateOf(false) }
     var showAdjacent by rememberSaveable { mutableStateOf(false) }
@@ -181,16 +188,17 @@ fun CalendarScreen(
                 Spacer(Modifier.height(2.dp))
                 HorizontalPager(
                     state = pagerState,
+                    // 提前组合相邻月份，滑动时不必在拖拽中同步组合整月 42 个格子
+                    beyondViewportPageCount = 1,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(58.dp * 6)
+                        .height(MonthCellHeight * 6)
                 ) { page ->
-                    val pageMonth = startMonth.plusMonths(page.toLong())
                     MonthPage(
-                        cursor = pageMonth,
+                        cursor = startMonth.plusMonths(page.toLong()),
                         selected = selected,
                         today = today,
-                        enabledEvents = enabledEvents,
+                        eventIndex = eventIndex,
                         showAdjacent = showAdjacent,
                         weekStart = weekStart,
                         onSelect = onSelect
@@ -209,21 +217,24 @@ fun CalendarScreen(
                     cursor = cursor,
                     selected = selected,
                     today = today,
-                    enabledEvents = enabledEvents,
+                    eventIndex = eventIndex,
                     weekStart = weekStart,
                     onSelect = onSelect,
                     onYearChange = onYearChange
                 )
             }
-            2 -> { // 周视图
+            2 -> { // 周视图：7 天日期条 + 24 小时时间轴
                 val weekBegin = selected.with(TemporalAdjusters.previousOrSame(firstWeekday))
                 val weekEnd = weekBegin.plusDays(6)
+                val weekDates = remember(weekBegin) {
+                    (0 until 7).map { weekBegin.plusDays(it.toLong()) }
+                }
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = { onSelect(selected.minusWeeks(1)) }) {
-                        Icon(Icons.Filled.KeyboardArrowLeft, contentDescription = "上一周")
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一周")
                     }
                     Row(
                         horizontalArrangement = Arrangement.Center,
@@ -236,46 +247,67 @@ fun CalendarScreen(
                         )
                     }
                     IconButton(onClick = { onSelect(selected.plusWeeks(1)) }) {
-                        Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "下一周")
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一周")
                     }
                 }
-                WeekPager(
-                    pagerState = weekPagerState,
-                    dayStart = weekAnchor,
+                WeekStrip(
+                    dates = weekDates,
                     selected = selected,
                     today = today,
-                    enabledEvents = enabledEvents,
+                    eventIndex = eventIndex,
                     onSelect = onSelect
                 )
+                Spacer(Modifier.height(4.dp))
+                TimeGrid(
+                    dates = weekDates,
+                    selected = selected,
+                    today = today,
+                    eventIndex = eventIndex,
+                    onSelect = onSelect,
+                    onOpenEvent = onEditEvent,
+                    onCreateAt = onCreateAt,
+                    height = 440.dp
+                )
             }
-            3 -> { // 日视图
+            3 -> { // 日视图：单日 24 小时时间轴
+                val lunar = remember(selected) { LunarUtils.info(selected) }
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = { onSelect(selected.minusDays(1)) }) {
-                        Icon(Icons.Filled.KeyboardArrowLeft, contentDescription = "上一天")
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一天")
                     }
-                    Row(
-                        horizontalArrangement = Arrangement.Center,
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = "${selected.year}年${selected.monthValue}月${selected.dayOfMonth}日",
+                            text = "${selected.year}年${selected.monthValue}月${selected.dayOfMonth}日 ${Occurrences.weekdayName(selected)}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
+                        Text(
+                            text = lunar.fullLunarText +
+                                (if (lunar.jieQi.isNotEmpty()) " · ${lunar.jieQi}" else ""),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     IconButton(onClick = { onSelect(selected.plusDays(1)) }) {
-                        Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "下一天")
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一天")
                     }
                 }
-                DayPager(
-                    pagerState = dayPagerState,
-                    dayStart = dayStartDate,
+                Spacer(Modifier.height(4.dp))
+                TimeGrid(
+                    dates = listOf(selected),
                     selected = selected,
-                    enabledEvents = enabledEvents,
-                    onSelect = onSelect
+                    today = today,
+                    eventIndex = eventIndex,
+                    onSelect = onSelect,
+                    onOpenEvent = onEditEvent,
+                    onCreateAt = onCreateAt,
+                    height = 460.dp
                 )
             }
             4 -> { // 近期：未来 7/30 天的日程与待办
@@ -292,14 +324,12 @@ fun CalendarScreen(
             Spacer(Modifier.height(10.dp))
             DayDetail(
                 date = selected,
-                events = events.filter { it.enabled },
+                events = enabledEvents,
                 onEditEvent = onEditEvent,
                 onDeleteEvent = onDeleteEvent
             )
-            Spacer(Modifier.height(96.dp))
-        } else {
-            Spacer(Modifier.height(96.dp))
         }
+        Spacer(Modifier.height(96.dp))
     }
 
     if (showMonthPicker) {
@@ -398,7 +428,7 @@ private fun MonthSwitcher(
     ) {
         IconButton(onClick = { onMonthChange(-step) }) {
             Icon(
-                Icons.Filled.KeyboardArrowLeft,
+                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                 contentDescription = if (yearOnly) "上一年" else "上个月"
             )
         }
@@ -425,7 +455,7 @@ private fun MonthSwitcher(
         }
         IconButton(onClick = { onMonthChange(step) }) {
             Icon(
-                Icons.Filled.KeyboardArrowRight,
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = if (yearOnly) "下一年" else "下个月"
             )
         }
@@ -582,7 +612,7 @@ private fun YearPager(
     cursor: YearMonth,
     selected: LocalDate,
     today: LocalDate,
-    enabledEvents: List<CalEvent>,
+    eventIndex: EventIndex,
     weekStart: Int,
     onSelect: (LocalDate) -> Unit,
     onYearChange: (Int) -> Unit
@@ -614,7 +644,7 @@ private fun YearPager(
             month = cursor.monthValue,
             selected = selected,
             today = today,
-            enabledEvents = enabledEvents,
+            eventIndex = eventIndex,
             weekStart = weekStart,
             onSelect = onSelect
         )
@@ -627,14 +657,12 @@ private fun YearGrid(
     month: Int,
     selected: LocalDate,
     today: LocalDate,
-    enabledEvents: List<CalEvent>,
+    eventIndex: EventIndex,
     weekStart: Int,
     onSelect: (LocalDate) -> Unit
 ) {
-    // 整年一次性展开，避免每个 MiniMonth 各自扫描 42 天
-    val eventDays = remember(enabledEvents, year) {
-        Occurrences.datesIn(enabledEvents, year..year)
-    }
+    // 整年一次性取出（命中 EventIndex 的年度缓存），避免每个 MiniMonth 各自扫描 42 天
+    val eventDays = remember(eventIndex, year) { eventIndex.datesIn(year..year) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         for (row in 0 until 4) {
             Row(
@@ -780,7 +808,7 @@ private fun MonthPage(
     cursor: YearMonth,
     selected: LocalDate,
     today: LocalDate,
-    enabledEvents: List<CalEvent>,
+    eventIndex: EventIndex,
     showAdjacent: Boolean,
     weekStart: Int = 0,
     onSelect: (LocalDate) -> Unit
@@ -792,15 +820,16 @@ private fun MonthPage(
         val start = firstDay.minusDays(leading.toLong())
         (0 until 42).map { start.plusDays(it.toLong()) }
     }
-    val eventDays = remember(enabledEvents, cursor) {
-        Occurrences.datesIn(enabledEvents, dates.first().year..dates.last().year)
+    // 一次取出该页 42 天（含相邻月）的全部事件，供格子里的日程色条与 "+N" 使用
+    val eventsByDate = remember(eventIndex, cursor, weekStart) {
+        eventIndex.inRange(dates.first(), dates.last())
     }
     MonthGrid(
         cursor = cursor,
         dates = dates,
         selected = selected,
         today = today,
-        eventDays = eventDays,
+        eventsByDate = eventsByDate,
         showAdjacent = showAdjacent,
         onSelect = onSelect
     )
@@ -812,7 +841,7 @@ private fun MonthGrid(
     dates: List<LocalDate>,
     selected: LocalDate,
     today: LocalDate,
-    eventDays: Set<LocalDate>,
+    eventsByDate: Map<LocalDate, List<CalEvent>>,
     showAdjacent: Boolean,
     onSelect: (LocalDate) -> Unit
 ) {
@@ -827,7 +856,7 @@ private fun MonthGrid(
                         showAdjacent = showAdjacent,
                         isSelected = date == selected,
                         isToday = date == today,
-                        hasEvent = eventDays.contains(date),
+                        events = eventsByDate[date].orEmpty(),
                         onClick = { onSelect(date) },
                         modifier = Modifier.weight(1f)
                     )
@@ -844,7 +873,7 @@ private fun DayCell(
     showAdjacent: Boolean,
     isSelected: Boolean,
     isToday: Boolean,
-    hasEvent: Boolean,
+    events: List<CalEvent>,
     onClick: () -> Unit,
     modifier: Modifier
 ) {
@@ -853,20 +882,21 @@ private fun DayCell(
         Box(
             modifier
                 .padding(1.dp)
-                .height(56.dp)
+                .height(MonthCellHeight)
         )
         return
     }
     val info = LunarUtils.info(date)
-    val shape = RoundedCornerShape(10.dp)
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(8.dp)
     val base = Modifier
         .padding(1.dp)
-        .height(56.dp)
+        .height(MonthCellHeight)
         .clip(shape)
         .then(
             when {
-                isSelected -> Modifier.background(MaterialTheme.colorScheme.primary)
-                isToday -> Modifier.border(1.dp, MaterialTheme.colorScheme.primary, shape)
+                isSelected -> Modifier.background(scheme.primary)
+                isToday -> Modifier.border(1.dp, scheme.primary, shape)
                 else -> Modifier
             }
         )
@@ -874,310 +904,91 @@ private fun DayCell(
 
     val isWeekend = date.dayOfWeek.value == 6 || date.dayOfWeek.value == 7
     val dayColor = when {
-        isSelected -> MaterialTheme.colorScheme.onPrimary
-        !inMonth -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
-        isWeekend -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurface
+        isSelected -> scheme.onPrimary
+        !inMonth -> scheme.onSurface.copy(alpha = 0.3f)
+        isWeekend -> scheme.primary
+        else -> scheme.onSurface
     }
     val lunarColor = when {
-        isSelected -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f)
-        !inMonth -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
-        info.isHighlightDay -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val dotColor = if (isSelected) {
-        MaterialTheme.colorScheme.onPrimary
-    } else {
-        MaterialTheme.colorScheme.primary
+        isSelected -> scheme.onPrimary.copy(alpha = 0.9f)
+        !inMonth -> scheme.onSurface.copy(alpha = 0.25f)
+        info.isHighlightDay -> scheme.primary
+        else -> scheme.onSurfaceVariant
     }
 
     Box(
-        modifier = modifier.then(base),
-        contentAlignment = Alignment.Center
+        modifier = modifier.then(base)
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 3.dp, start = 2.dp, end = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Text(
                 text = date.dayOfMonth.toString(),
-                fontSize = 15.sp,
+                fontSize = 14.sp,
+                lineHeight = 16.sp,
                 fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Normal,
                 color = dayColor
             )
             Text(
                 text = LunarUtils.gridLabel(info),
-                fontSize = 9.sp,
+                fontSize = 8.sp,
+                lineHeight = 10.sp,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Clip,
                 color = lunarColor
             )
-            Box(
-                Modifier
-                    .padding(top = 2.dp)
-                    .size(4.dp)
-                    .clip(CircleShape)
-                    .background(if (hasEvent) dotColor else Color.Transparent)
-            )
-        }
-    }
-}
-
-/**
- * 周视图：7 列每天一列，顶部是日期格子，下面是当天事件列表。
- */
-@Composable
-private fun WeekPager(
-    pagerState: androidx.compose.foundation.pager.PagerState,
-    dayStart: LocalDate,
-    selected: LocalDate,
-    today: LocalDate,
-    enabledEvents: List<CalEvent>,
-    onSelect: (LocalDate) -> Unit
-) {
-    // 预展开整年的打点集合，避免每个 Pager 页面重复算
-    val yearRange = remember(selected.year) { selected.year - 1..selected.year + 1 }
-    val eventDays = remember(enabledEvents, yearRange) {
-        Occurrences.datesIn(enabledEvents, yearRange)
-    }
-    HorizontalPager(
-        state = pagerState,
-        beyondViewportPageCount = 1,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(220.dp)
-    ) { page ->
-        val weekStart = dayStart.plusDays(page * 7L)
-        val dates = remember(weekStart) { (0 until 7).map { weekStart.plusDays(it.toLong()) } }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(220.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            dates.forEach { date ->
-                DayColumn(
-                    date = date,
-                    isSelected = date == selected,
-                    isToday = date == today,
-                    hasEvent = eventDays.contains(date),
-                    events = enabledEvents.filter { Occurrences.occursOn(it, date) },
-                    onClick = { onSelect(date) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-    }
-}
-
-/**
- * 日视图：24 小时时间轴 + 事件块。
- */
-@Composable
-private fun DayPager(
-    pagerState: androidx.compose.foundation.pager.PagerState,
-    dayStart: LocalDate,
-    selected: LocalDate,
-    enabledEvents: List<CalEvent>,
-    onSelect: (LocalDate) -> Unit
-) {
-    HorizontalPager(
-        state = pagerState,
-        beyondViewportPageCount = 1,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(480.dp)
-    ) { page ->
-        val date = dayStart.plusDays(page.toLong())
-        DayTimeline(
-            date = date,
-            events = enabledEvents.filter { Occurrences.occursOn(it, date) }.sortedBy { it.timeMinutes },
-            onSelect = onSelect
-        )
-    }
-}
-
-/** 周视图里的一列：日期号 + 事件数点 + 事件列表前 2 条。 */
-@Composable
-private fun DayColumn(
-    date: LocalDate,
-    isSelected: Boolean,
-    isToday: Boolean,
-    hasEvent: Boolean,
-    events: List<CalEvent>,
-    onClick: () -> Unit,
-    modifier: Modifier
-) {
-    val weekdays = listOf("一", "二", "三", "四", "五", "六", "日")
-    val scheme = MaterialTheme.colorScheme
-    val bgColor = when {
-        isSelected -> scheme.primary
-        isToday -> scheme.primary.copy(alpha = 0.15f)
-        else -> Color.Transparent
-    }
-    val textColor = when {
-        isSelected -> scheme.onPrimary
-        isToday -> scheme.primary
-        date.dayOfWeek.value >= 6 -> scheme.primary
-        else -> scheme.onSurface
-    }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
-            .background(bgColor)
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = weekdays[date.dayOfWeek.value - 1],
-            fontSize = 8.sp,
-            color = textColor.copy(alpha = 0.7f)
-        )
-        Box(
-            Modifier
-                .size(20.dp)
-                .clip(CircleShape)
-                .background(
-                    if (isSelected) scheme.onPrimary.copy(alpha = 0.2f) else Color.Transparent
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = date.dayOfMonth.toString(),
-                fontSize = 11.sp,
-                fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Normal,
-                color = textColor
-            )
-        }
-        if (hasEvent) {
-            Box(
-                Modifier
-                    .padding(top = 1.dp)
-                    .size(3.dp)
-                    .clip(CircleShape)
-                    .background(if (isSelected) scheme.onPrimary else scheme.primary)
-            )
-        }
-        // 事件列表前 2 条（紧凑版）
-        Spacer(Modifier.height(2.dp))
-        events.take(2).forEach { event ->
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 1.dp, vertical = 0.5.dp),
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = event.title.take(4),
-                    fontSize = 7.sp,
-                    maxLines = 1,
-                    color = if (isSelected) scheme.onPrimary else scheme.onSurfaceVariant
-                )
-            }
-        }
-        if (events.size > 2) {
-            Text(
-                text = "+${events.size - 2}",
-                fontSize = 7.sp,
-                color = if (isSelected) scheme.onPrimary else scheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-/** 日视图时间轴：24 小时行，事件按 timeMinutes 定位。 */
-@Composable
-private fun DayTimeline(
-    date: LocalDate,
-    events: List<CalEvent>,
-    onSelect: (LocalDate) -> Unit
-) {
-    val info = LunarUtils.info(date)
-    val scheme = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxSize()) {
-        // 顶部：日期头
-        Card(
-            Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = scheme.surfaceVariant)
-        ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Text(
-                    text = "${date.monthValue}月${date.dayOfMonth}日 · ${Occurrences.weekdayName(date)}",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = info.fullLunarText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant
-                )
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        if (events.isEmpty()) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(120.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "这天还没有日程",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onSurfaceVariant
-                )
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                events.forEach { event ->
+            if (events.isNotEmpty()) {
+                Spacer(Modifier.height(1.dp))
+                // 和系统日历一样在格子里直接显示日程标题（最多 2 条），超出用 +N 表示
+                events.take(2).forEachIndexed { index, event ->
                     val eventColor = ComposeColor(
-                        (event.color ?: MaterialTheme.colorScheme.primary.value.toLong() and 0xFFFFFFFFL).toInt()
+                        EventColors.resolve(event.color, scheme.primary.value.toLong())
                     )
-                    Card(
+                    val chipBg = if (isSelected) {
+                        scheme.onPrimary.copy(alpha = 0.22f)
+                    } else {
+                        eventColor.copy(alpha = 0.14f)
+                    }
+                    val chipText = if (!inMonth) {
+                        (if (isSelected) scheme.onPrimary else eventColor).copy(alpha = 0.55f)
+                    } else if (isSelected) {
+                        scheme.onPrimary
+                    } else {
+                        eventColor
+                    }
+                    Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp)),
-                        colors = CardDefaults.cardColors(containerColor = eventColor.copy(alpha = 0.12f))
+                            .padding(top = if (index == 0) 0.dp else 1.dp)
+                            .height(11.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(chipBg),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(8.dp, 36.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(eventColor)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = event.timeText,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = eventColor
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = event.title,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    text = Occurrences.ruleText(event),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSurfaceVariant
-                                )
-                                if (event.note.isNotEmpty()) {
-                                    Text(
-                                        text = event.note,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = scheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
+                        Text(
+                            text = event.title.ifBlank { "日程" },
+                            fontSize = 8.sp,
+                            lineHeight = 10.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            color = chipText,
+                            modifier = Modifier.padding(horizontal = 2.dp)
+                        )
                     }
+                }
+                if (events.size > 2) {
+                    Text(
+                        text = "+${events.size - 2}",
+                        fontSize = 8.sp,
+                        lineHeight = 9.sp,
+                        maxLines = 1,
+                        color = if (isSelected) scheme.onPrimary else scheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -1191,7 +1002,7 @@ private fun DayDetail(
     onEditEvent: (CalEvent) -> Unit,
     onDeleteEvent: (CalEvent) -> Unit
 ) {
-    val info = LunarUtils.info(date)
+    val info = remember(date) { LunarUtils.info(date) }
     val dayEvents = remember(events, date) {
         events.filter { Occurrences.occursOn(it, date) }.sortedBy { it.timeMinutes }
     }
@@ -1312,6 +1123,18 @@ private fun EventDetailDialog(
     val argb = EventColors.resolve(event.color, themeColor.value.toLong())
     val dotColor = ComposeColor(argb and 0xFFFFFFFFL)
     val anchor = event.anchorDate()
+    val durationText = event.endTimeMinutes
+        ?.takeIf { it > event.timeMinutes }
+        ?.let { end ->
+            val minutes = end - event.timeMinutes
+            if (minutes >= 60) {
+                val hours = minutes / 60
+                val rest = minutes % 60
+                if (rest > 0) "$hours 小时 $rest 分钟" else "$hours 小时"
+            } else {
+                "$minutes 分钟"
+            }
+        }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -1350,7 +1173,10 @@ private fun EventDetailDialog(
                         }
                     }
                 }
-                Text("时间：${event.timeText}", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = "时间：${event.timeRangeText}" + (durationText?.let { "（$it）" } ?: ""),
+                    style = MaterialTheme.typography.bodyMedium
+                )
                 if (event.advanceReminders.isNotEmpty()) {
                     Text(
                         "提前：${event.advanceReminders.sortedBy { it.daysBefore }.joinToString("、") { "${it.daysBefore}天前${it.timeText}" }}",
@@ -1403,10 +1229,12 @@ private fun EventRow(event: CalEvent, onTap: () -> Unit, onDelete: () -> Unit) {
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            text = event.timeText,
+            text = event.timeRangeText,
             style = MaterialTheme.typography.labelLarge,
             color = dotColor,
-            modifier = Modifier.width(50.dp)
+            modifier = Modifier.width(84.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         Column(Modifier.weight(1f)) {
             Text(text = event.title, style = MaterialTheme.typography.bodyLarge)
