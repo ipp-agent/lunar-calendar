@@ -1,20 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 切向旋转月相环：10 颗完整圆盘，明暗线随位置旋转，受光面带细小陨石坑 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="M56,30 a24,24 0 1,0 0,48 a24,24 0 1,0 0,-48 z M63,34 a14,14 0 1,0 0,28 a14,14 0 1,0 0,-28 z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M77,71 a3,3 0 1,0 0,6 a3,3 0 1,0 0,-6 z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M84,61 a2,2 0 1,0 0,4 a2,2 0 1,0 0,-4 z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M70,83 a2,2 0 1,0 0,4 a2,2 0 1,0 0,-4 z" />
+    <group android:scaleX="0.84" android:scaleY="0.84" android:pivotX="54" android:pivotY="54">
+        <path android:pathData="M26.00,54.00a28.00,28.00 0 1,0 56.00,0a28.00,28.00 0 1,0 -56.00,0Z" android:strokeColor="#FFFFFF" android:strokeWidth="0.8" android:strokeAlpha="0.35" android:fillColor="@android:color/transparent" />
+        <group android:rotation="0.0" android:pivotX="54.00" android:pivotY="26.00">
+            <path android:pathData="M54.00,20.00A6.00,6.00 0 0,1 54.00,32.00A5.04,6.00 0 0,0 54.00,20.00Z" android:fillColor="#FFFFFF" />
+        </group>
+        <group android:rotation="36.0" android:pivotX="70.46" android:pivotY="31.35">
+            <path android:pathData="M70.46,25.35A6.00,6.00 0 0,1 70.46,37.35A3.99,6.00 0 0,0 70.46,25.35Z" android:fillColor="#FFFFFF" />
+        </group>
+        <group android:rotation="72.0" android:pivotX="80.63" android:pivotY="45.35">
+            <path android:pathData="M80.63,39.35A6.00,6.00 0 0,1 80.63,51.35A1.23,6.00 0 0,0 80.63,39.35Z" android:fillColor="#FFFFFF" />
+        </group>
+        <group android:rotation="108.0" android:pivotX="80.63" android:pivotY="62.65">
+            <path android:pathData="M80.63,56.65A6.00,6.00 0 0,1 80.63,68.65A2.19,6.00 0 0,1 80.63,56.65Z" android:fillColor="#FFFFFF" />
+        </group>
+        <group android:rotation="144.0" android:pivotX="70.46" android:pivotY="76.65">
+            <path android:pathData="M70.46,70.65A6.00,6.00 0 0,1 70.46,82.65A4.95,6.00 0 0,1 70.46,70.65Z" android:fillColor="#FFFFFF" />
+        </group>
+        <path android:pathData="M48.00,82.00a6.00,6.00 0 1,0 12.00,0a6.00,6.00 0 1,0 -12.00,0Z" android:fillColor="#FFFFFF" />
+        <group android:rotation="216.0" android:pivotX="37.54" android:pivotY="76.65">
+            <path android:pathData="M37.54,70.65A6.00,6.00 0 0,1 37.54,82.65A4.95,6.00 0 0,1 37.54,70.65Z" android:fillColor="#FFFFFF" />
+        </group>
+        <group android:rotation="252.0" android:pivotX="27.37" android:pivotY="62.65">
+            <path android:pathData="M27.37,56.65A6.00,6.00 0 0,1 27.37,68.65A2.19,6.00 0 0,1 27.37,56.65Z" android:fillColor="#FFFFFF" />
+        </group>
+        <group android:rotation="288.0" android:pivotX="27.37" android:pivotY="45.35">
+            <path android:pathData="M27.37,39.35A6.00,6.00 0 0,1 27.37,51.35A1.23,6.00 0 0,0 27.37,39.35Z" android:fillColor="#FFFFFF" />
+        </group>
+        <group android:rotation="324.0" android:pivotX="37.54" android:pivotY="31.35">
+            <path android:pathData="M37.54,25.35A6.00,6.00 0 0,1 37.54,37.35A3.99,6.00 0 0,0 37.54,25.35Z" android:fillColor="#FFFFFF" />
+        </group>
+    </group>
 </vector>
