@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -178,7 +179,7 @@ fun TimeGrid(
                         val blocks = remember(eventIndex, date) { layoutGridBlocks(eventIndex.on(date)) }
                         blocks.forEach { block ->
                             val eventColor = ComposeColor(
-                                EventColors.resolve(block.event.color, primary.value.toLong())
+                                EventColors.resolve(block.event.color, primary.toArgb().toLong())
                             )
                             val blockWidth = columnWidth / block.columnCount
                             val startOffset = columnWidth * columnIndex + blockWidth * block.column

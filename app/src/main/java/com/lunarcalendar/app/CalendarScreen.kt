@@ -52,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +69,50 @@ import kotlin.math.abs
 import androidx.compose.ui.graphics.Color as ComposeColor
 
 private val MonthCellHeight = 66.dp
+/** 月视图每格最多显示的独立日程横条数，超出部分用 "+N" 表示。 */
+private const val MAX_EVENT_CHIPS = 3
+
+/** 月视图提醒横条中事件色的占比，其余与单元格表面色混合成淡色底纹。 */
+internal const val EVENT_CHIP_ALPHA = 0.78f
+
+/**
+ * 计算月视图提醒横条底色：把事件颜色 [eventArgb] 以 [alpha] 叠在未选中单元格底色
+ * [surfaceArgb] 上，输出不透明 ARGB。
+ * 选中与未选中都使用这一个预混色，切换选中日期时横条颜色完全一致；
+ * 底色来自事件自身颜色（未设置颜色时沿用主题 primary），避免改色后横条仍显示红色。
+ */
+internal fun eventChipColor(
+    eventArgb: Int,
+    surfaceArgb: Int,
+    alpha: Float = EVENT_CHIP_ALPHA
+): Int {
+    val a = alpha.coerceIn(0f, 1f)
+    val inv = 1f - a
+    fun blend(shift: Int): Int {
+        val fg = (eventArgb ushr shift) and 0xFF
+        val bg = (surfaceArgb ushr shift) and 0xFF
+        return Math.round(fg * a + bg * inv).coerceIn(0, 255)
+    }
+    return (0xFF shl 24) or (blend(16) shl 16) or (blend(8) shl 8) or blend(0)
+}
+
+/**
+ * 按横条底色的亮度选择文字色：深色底用白色文字（保持原样式），
+ * 黄/橙等亮底自动改用深色文字，避免白字对比不足看不清。
+ * 使用整数加权的感知亮度（0.299R + 0.587G + 0.114B），避免逐通道 pow 运算。
+ */
+internal fun eventChipTextColor(
+    chipArgb: Int,
+    lightTextArgb: Int = 0xFFFFFFFF.toInt(),
+    darkTextArgb: Int = 0xFF1B1B1F.toInt(),
+    luminanceThreshold: Float = 0.58f
+): Int {
+    val r = (chipArgb ushr 16) and 0xFF
+    val g = (chipArgb ushr 8) and 0xFF
+    val b = chipArgb and 0xFF
+    val luminance = (299 * r + 587 * g + 114 * b) / 255000f
+    return if (luminance > luminanceThreshold) darkTextArgb else lightTextArgb
+}
 
 @Composable
 fun CalendarScreen(
@@ -552,6 +597,13 @@ private fun WheelColumn(
 private const val MIN_YEAR = 1900
 private const val MAX_YEAR = 2100
 
+/**
+ * 当月 1 号在网格中需要留出的前置空格数。
+ * weekStart: 0 = 周一（DayOfWeek.value 1..7 减 1），1 = 周日（周日 value=7 应为 0，故取 value % 7）。
+ */
+internal fun leadingBlanks(firstDay: LocalDate, weekStart: Int): Int =
+    if (weekStart == 0) firstDay.dayOfWeek.value - 1 else firstDay.dayOfWeek.value % 7
+
 @Composable
 private fun WeekdayHeader(weekStart: Int = 0) {
     val labels = if (weekStart == 0) {
@@ -699,7 +751,7 @@ private fun MiniMonth(
     modifier: Modifier
 ) {
     val firstDay = month.atDay(1)
-    val leading = (firstDay.dayOfWeek.value - 1 - weekStart + 7) % 7
+    val leading = leadingBlanks(firstDay, weekStart)
     val dates = remember(month, weekStart) {
         val start = firstDay.minusDays(leading.toLong())
         (0 until 42).map { start.plusDays(it.toLong()) }
@@ -815,7 +867,7 @@ private fun MonthPage(
 ) {
     val firstDay = cursor.atDay(1)
     // 一周从周一或周日开始：leading 为当月 1 号之前的空格数
-    val leading = (firstDay.dayOfWeek.value - 1 - weekStart + 7) % 7
+    val leading = leadingBlanks(firstDay, weekStart)
     val dates = remember(cursor, weekStart) {
         val start = firstDay.minusDays(leading.toLong())
         (0 until 42).map { start.plusDays(it.toLong()) }
@@ -845,6 +897,10 @@ private fun MonthGrid(
     showAdjacent: Boolean,
     onSelect: (LocalDate) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
+    // 整页所有格子共用同一组主题色，避免每格每个事件重复做 toArgb 转换
+    val surfaceArgb = scheme.surface.toArgb()
+    val themeEventArgb = scheme.primary.toArgb()
     Column {
         for (row in 0 until 6) {
             Row(Modifier.fillMaxWidth()) {
@@ -857,6 +913,8 @@ private fun MonthGrid(
                         isSelected = date == selected,
                         isToday = date == today,
                         events = eventsByDate[date].orEmpty(),
+                        surfaceArgb = surfaceArgb,
+                        themeEventArgb = themeEventArgb,
                         onClick = { onSelect(date) },
                         modifier = Modifier.weight(1f)
                     )
@@ -874,6 +932,8 @@ private fun DayCell(
     isSelected: Boolean,
     isToday: Boolean,
     events: List<CalEvent>,
+    surfaceArgb: Int,
+    themeEventArgb: Int,
     onClick: () -> Unit,
     modifier: Modifier
 ) {
@@ -943,23 +1003,19 @@ private fun DayCell(
             )
             if (events.isNotEmpty()) {
                 Spacer(Modifier.height(1.dp))
-                // 和系统日历一样在格子里直接显示日程标题（最多 2 条），超出用 +N 表示
-                events.take(2).forEachIndexed { index, event ->
-                    val eventColor = ComposeColor(
-                        EventColors.resolve(event.color, scheme.primary.value.toLong())
-                    )
-                    val chipBg = if (isSelected) {
-                        scheme.onPrimary.copy(alpha = 0.22f)
-                    } else {
-                        eventColor.copy(alpha = 0.14f)
-                    }
-                    val chipText = if (!inMonth) {
-                        (if (isSelected) scheme.onPrimary else eventColor).copy(alpha = 0.55f)
-                    } else if (isSelected) {
-                        scheme.onPrimary
-                    } else {
-                        eventColor
-                    }
+                // 每条提醒各占一条横条并显示标题；最多 3 行（66dp 格高内 3 条横条刚好排满）。
+                // 超过 3 条时显示 2 条横条 + "+N"，与原版格高 / 间距保持一致。
+                // 横条底色取自事件自身颜色（未设色时为主题 primary），按固定比例与单元格表面色
+                // 预混成不透明色；选中与未选中复用同一底色，切换选中日期时横条观感保持一致。
+                val overflow = events.size > MAX_EVENT_CHIPS
+                val visible = events.take(if (overflow) MAX_EVENT_CHIPS - 1 else events.size)
+                visible.forEachIndexed { index, event ->
+                    val eventArgb = EventColors.resolve(
+                        event.color, themeEventArgb.toLong()
+                    ).toInt()
+                    val chipBgArgb = eventChipColor(eventArgb, surfaceArgb)
+                    val chipBg = ComposeColor(chipBgArgb)
+                    val chipText = ComposeColor(eventChipTextColor(chipBgArgb))
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -981,9 +1037,9 @@ private fun DayCell(
                         )
                     }
                 }
-                if (events.size > 2) {
+                if (overflow) {
                     Text(
-                        text = "+${events.size - 2}",
+                        text = "+${events.size - visible.size}",
                         fontSize = 8.sp,
                         lineHeight = 9.sp,
                         maxLines = 1,
@@ -1120,7 +1176,7 @@ private fun EventDetailDialog(
     onDelete: () -> Unit
 ) {
     val themeColor = MaterialTheme.colorScheme.primary
-    val argb = EventColors.resolve(event.color, themeColor.value.toLong())
+    val argb = EventColors.resolve(event.color, themeColor.toArgb().toLong())
     val dotColor = ComposeColor(argb and 0xFFFFFFFFL)
     val anchor = event.anchorDate()
     val durationText = event.endTimeMinutes
@@ -1172,6 +1228,23 @@ private fun EventDetailDialog(
                             Text("下次 ${next.monthValue}月${next.dayOfMonth}日", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
+                } else if (event.ignoreYear) {
+                    val next = Occurrences.nextTrigger(event)?.toLocalDate()
+                    Text(
+                        text = when (event.type) {
+                            EventType.YEARLY_LUNAR ->
+                                "日期：每年 农历${LunarUtils.monthLabelOf(event.month)}${LunarUtils.dayNameOf(event.day)}"
+                            else -> "日期：每年 ${event.month}月${event.day}日"
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (next != null) {
+                        Text(
+                            text = "下次 ${next.monthValue}月${next.dayOfMonth}日",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Text(
                     text = "时间：${event.timeRangeText}" + (durationText?.let { "（$it）" } ?: ""),
@@ -1210,7 +1283,7 @@ private fun EventDetailDialog(
 @Composable
 private fun EventRow(event: CalEvent, onTap: () -> Unit, onDelete: () -> Unit) {
     val themeColor = MaterialTheme.colorScheme.primary
-    val argb = EventColors.resolve(event.color, themeColor.value.toLong())
+    val argb = EventColors.resolve(event.color, themeColor.toArgb().toLong())
     val dotColor = ComposeColor(argb and 0xFFFFFFFFL)
     Row(
         Modifier
