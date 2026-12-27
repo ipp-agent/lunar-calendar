@@ -18,7 +18,8 @@ data class BackupData(
  * 提醒与待办数据的导出/导入。
  *
  * 导出为带版本号的 JSON，通过 SAF（用户选文件位置）写入，不需要存储权限。
- * 导入时按 id 合并：同 id 覆盖，新 id 追加，避免换机重复导入产生重复。
+ * 导入支持「合并」（默认：按 id 合并，同 id 覆盖，新 id 追加，避免换机重复导入产生重复）
+ * 与「覆盖」（全量回退：用文件内容整体替换现有数据）。
  */
 object DataBackup {
     private const val APP = "lunar-calendar"
@@ -75,7 +76,10 @@ object DataBackup {
     }.getOrNull()
 
     private fun normalizeEvent(event: CalEvent): CalEvent? {
-        if (event.year !in 1900..2100) return null
+        // 忽略年份的生日以 year=0 存储；兼容只有 iy 或只有 year=0 的旧数据，统一还原为 year=0。
+        val isBirthday = event.type == EventType.YEARLY_SOLAR || event.type == EventType.YEARLY_LUNAR
+        val ignoreYear = isBirthday && (event.ignoreYear || event.year == 0)
+        if (!ignoreYear && event.year !in 1900..2100) return null
         val lunar = event.type == EventType.YEARLY_LUNAR
         val monthOk = if (lunar) {
             event.month != 0 && event.month in -12..12
@@ -83,17 +87,25 @@ object DataBackup {
             event.month in 1..12
         }
         val dayOk = if (lunar) event.day in 1..30 else event.day in 1..31
-        val dateOk = if (lunar) {
-            LunarUtils.solarFromLunar(event.year, event.month, event.day) != null
-        } else {
-            runCatching { LocalDate.of(event.year, event.month, event.day) }.isSuccess
+        val dateOk = when {
+            // 忽略年份没有确定年份，不能按当前年份校验（否则 2 月 29 日等会随年份被丢弃）：
+            // 阳历按闰年校验以容纳 2 月 29 日；农历按有效月（含闰月）与 1..30 日结构校验。
+            ignoreYear -> if (lunar) {
+                true
+            } else {
+                runCatching { LocalDate.of(2024, event.month, event.day) }.isSuccess
+            }
+            lunar -> LunarUtils.solarFromLunar(event.year, event.month, event.day) != null
+            else -> runCatching { LocalDate.of(event.year, event.month, event.day) }.isSuccess
         }
         if (!monthOk || !dayOk || !dateOk) return null
         return event.copy(
             id = event.id.takeIf { SAFE_ID.matches(it) } ?: UUID.randomUUID().toString(),
             title = event.title.trim().take(MAX_TEXT_LENGTH),
             note = event.note.trim().take(MAX_TEXT_LENGTH),
-            endTimeMinutes = event.endTimeMinutes?.takeIf { it > event.timeMinutes && it < 24 * 60 }
+            endTimeMinutes = event.endTimeMinutes?.takeIf { it > event.timeMinutes && it < 24 * 60 },
+            year = if (ignoreYear) 0 else event.year,
+            ignoreYear = ignoreYear
         )
     }
 

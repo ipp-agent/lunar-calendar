@@ -35,6 +35,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,19 +55,18 @@ import java.time.LocalDate
 
 data class EditorTarget(val event: CalEvent, val isNew: Boolean)
 
-private fun typeName(type: EventType): String = when (type) {
-    EventType.ONCE -> "日程"
-    EventType.YEARLY_SOLAR -> "阳历生日"
-    EventType.YEARLY_LUNAR -> "农历生日"
-    EventType.ANNIVERSARY -> "纪念日"
+/** 类型按钮文案：阳历生日与农历生日统一显示为「生日」。 */
+private fun typeName(isBirthday: Boolean, type: EventType): String = when {
+    isBirthday -> "生日"
+    type == EventType.ONCE -> "日程"
+    else -> "纪念日"
 }
 
-/** 名称输入框的提示语：随类型变化，避免新建时四种类型提示一样。 */
-private fun titleHint(type: EventType): String = when (type) {
-    EventType.ONCE -> "名称，例如 项目会议"
-    EventType.YEARLY_SOLAR -> "名称，例如 妈妈生日"
-    EventType.YEARLY_LUNAR -> "名称，例如 爷爷生日"
-    EventType.ANNIVERSARY -> "名称，例如 结婚纪念日"
+/** 名称输入框的提示语：随类型变化，避免新建时三种类型提示一样。 */
+private fun titleHint(isBirthday: Boolean, type: EventType): String = when {
+    isBirthday -> "名称，例如 妈妈生日"
+    type == EventType.ONCE -> "名称，例如 项目会议"
+    else -> "名称，例如 结婚纪念日"
 }
 
 /** 一次性日程可选的自定义重复规则。 */
@@ -91,12 +91,45 @@ fun EventEditorDialog(
     val context = LocalContext.current
     val original = target.event
 
-    val initialLunar = LunarUtils.info(original.anchorDate() ?: LocalDate.now())
+    // 忽略年份的生日以 year=0 存储，打开编辑器时用当前年换算一个可显示的参考日期
+    val initialSolar = original.anchorDate() ?: runCatching {
+        if (original.type == EventType.YEARLY_LUNAR) {
+            val li = LunarUtils.info(LocalDate.now())
+            LunarUtils.solarFromLunar(li.lunarYear, original.month, original.day)
+        } else {
+            // 忽略年份的阳历生日没有年份：2 月 29 日用闰年承载，其余用当前年
+            val baseYear = if (original.month == 2 && original.day == 29) 2024 else LocalDate.now().year
+            LocalDate.of(
+                baseYear,
+                original.month.coerceIn(1, 12),
+                original.day.coerceIn(1, 31)
+            )
+        }
+    }.getOrNull() ?: LocalDate.now()
+    val initialLunar = LunarUtils.info(initialSolar)
+
     var title by remember(original.id) { mutableStateOf(original.title) }
-    var type by remember(original.id) { mutableStateOf(original.type) }
-    var date by remember(original.id) {
-        mutableStateOf(original.anchorDate() ?: LocalDate.now())
+    // 阳历生日与农历生日在编辑器里合并为「生日」，底层仍复用 YEARLY_SOLAR / YEARLY_LUNAR
+    var isBirthday by remember(original.id) {
+        mutableStateOf(
+            original.type == EventType.YEARLY_SOLAR || original.type == EventType.YEARLY_LUNAR
+        )
     }
+    var useLunar by remember(original.id) {
+        mutableStateOf(original.type == EventType.YEARLY_LUNAR)
+    }
+    var ignoreYear by remember(original.id) {
+        mutableStateOf(original.ignoreYear)
+    }
+    var selectedType by remember(original.id) {
+        mutableStateOf(if (isBirthday) EventType.ONCE else original.type)
+    }
+    val type: EventType = when {
+        isBirthday && useLunar -> EventType.YEARLY_LUNAR
+        isBirthday -> EventType.YEARLY_SOLAR
+        else -> selectedType
+    }
+    var date by remember(original.id) { mutableStateOf(initialSolar) }
     var lunarMonth by remember(original.id) {
         mutableIntStateOf(if (original.type == EventType.YEARLY_LUNAR) original.month else initialLunar.lunarMonth)
     }
@@ -138,37 +171,22 @@ fun EventEditorDialog(
     } else {
         null
     }
-    val pending = if (type == EventType.YEARLY_LUNAR) {
-        original.copy(
-            title = title.trim(),
-            type = type,
-            year = lunarYear,
-            month = lunarMonth,
-            day = lunarDay,
-            timeMinutes = timeMinutes,
-            note = note.trim(),
-            enabled = enabled,
-            color = color,
-            advanceReminders = advances,
-            repeat = if (type == EventType.ONCE) repeatRule else null,
-            endTimeMinutes = pendingEnd
-        )
-    } else {
-        original.copy(
-            title = title.trim(),
-            type = type,
-            year = date.year,
-            month = date.monthValue,
-            day = date.dayOfMonth,
-            timeMinutes = timeMinutes,
-            note = note.trim(),
-            enabled = enabled,
-            color = color,
-            advanceReminders = advances,
-            repeat = if (type == EventType.ONCE) repeatRule else null,
-            endTimeMinutes = pendingEnd
-        )
-    }
+    val pendingIgnoreYear = isBirthday && ignoreYear
+    val pending = original.copy(
+        title = title.trim(),
+        type = type,
+        year = if (pendingIgnoreYear) 0 else if (type == EventType.YEARLY_LUNAR) lunarYear else date.year,
+        month = if (type == EventType.YEARLY_LUNAR) lunarMonth else date.monthValue,
+        day = if (type == EventType.YEARLY_LUNAR) lunarDay else date.dayOfMonth,
+        timeMinutes = timeMinutes,
+        note = note.trim(),
+        enabled = enabled,
+        color = color,
+        advanceReminders = advances,
+        repeat = if (type == EventType.ONCE) repeatRule else null,
+        endTimeMinutes = pendingEnd,
+        ignoreYear = pendingIgnoreYear
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -181,7 +199,7 @@ fun EventEditorDialog(
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it.take(MAX_TEXT_LENGTH) },
-                    label = { Text(titleHint(type)) },
+                    label = { Text(titleHint(isBirthday, type)) },
                     supportingText = { Text("${title.length}/$MAX_TEXT_LENGTH") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -193,7 +211,7 @@ fun EventEditorDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = typeName(type),
+                            text = typeName(isBirthday, type),
                             modifier = Modifier.weight(1f),
                             textAlign = TextAlign.Start
                         )
@@ -205,28 +223,45 @@ fun EventEditorDialog(
                     ) {
                         listOf(
                             EventType.ONCE to "日程",
-                            EventType.YEARLY_SOLAR to "阳历生日",
-                            EventType.YEARLY_LUNAR to "农历生日",
+                            EventType.YEARLY_SOLAR to "生日",
                             EventType.ANNIVERSARY to "纪念日"
                         ).forEach { (candidate, label) ->
+                            val checked = (candidate == EventType.YEARLY_SOLAR && isBirthday) ||
+                                (!isBirthday && selectedType == candidate)
                             DropdownMenuItem(
                                 text = { Text(label) },
                                 trailingIcon = {
-                                    if (type == candidate) {
+                                    if (checked) {
                                         Icon(Icons.Filled.Check, contentDescription = null)
                                     }
                                 },
                                 onClick = {
-                                    if (candidate == EventType.YEARLY_LUNAR &&
-                                        type != EventType.YEARLY_LUNAR
-                                    ) {
-                                        val li = LunarUtils.info(date)
-                                        lunarYear = li.lunarYear
-                                        lunarMonth = li.lunarMonth
-                                        lunarDay = li.lunarDay
+                                    when (candidate) {
+                                        EventType.YEARLY_SOLAR -> {
+                                            if (!isBirthday) {
+                                                val li = LunarUtils.info(date)
+                                                lunarYear = li.lunarYear
+                                                lunarMonth = li.lunarMonth
+                                                lunarDay = li.lunarDay
+                                            }
+                                            isBirthday = true
+                                            repeatRule = null
+                                        }
+                                        else -> {
+                                            isBirthday = false
+                                            ignoreYear = false
+                                            selectedType = candidate
+                                            if (useLunar) {
+                                                LunarUtils.solarFromLunar(
+                                                    lunarYear, lunarMonth, lunarDay
+                                                )?.let { date = it }
+                                            }
+                                            if (date.year < 1900) {
+                                                date = date.withYear(LocalDate.now().year)
+                                            }
+                                            if (candidate != EventType.ONCE) repeatRule = null
+                                        }
                                     }
-                                    type = candidate
-                                    if (candidate != EventType.ONCE) repeatRule = null
                                     typeMenu = false
                                 }
                             )
@@ -234,11 +269,10 @@ fun EventEditorDialog(
                     }
                 }
                 Text(
-                    text = when (type) {
-                        EventType.ONCE -> "只在这个日期提醒一次"
-                        EventType.YEARLY_SOLAR -> "每年阳历的这一天提醒"
-                        EventType.YEARLY_LUNAR -> "每年农历这一天提醒；闰月不存在时按平月计算"
-                        EventType.ANNIVERSARY -> "每年同一天提醒；桌面组件显示“已经 X 天”"
+                    text = when {
+                        isBirthday -> "每年这一天提醒；可忽略年份或切换农历（忽略年份不计算岁数）"
+                        type == EventType.ONCE -> "只在这个日期提醒一次"
+                        else -> "每年同一天提醒；桌面组件显示“已经 X 天”"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -247,6 +281,58 @@ fun EventEditorDialog(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+
+                if (isBirthday) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "忽略年份",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(checked = ignoreYear, onCheckedChange = { ignoreYear = it })
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "农历",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = useLunar,
+                                onCheckedChange = { checked ->
+                                    if (checked != useLunar) {
+                                        if (checked) {
+                                            val li = LunarUtils.info(date)
+                                            lunarYear = li.lunarYear
+                                            lunarMonth = li.lunarMonth
+                                            lunarDay = li.lunarDay
+                                        } else {
+                                            val baseYear = if (ignoreYear) {
+                                                LunarUtils.info(date).lunarYear
+                                            } else {
+                                                lunarYear
+                                            }
+                                            LunarUtils.solarFromLunar(
+                                                baseYear, lunarMonth, lunarDay
+                                            )?.let { date = it }
+                                        }
+                                        useLunar = checked
+                                    }
+                                }
+                            )
+                        }
+                        Text(
+                            text = if (ignoreYear) {
+                                "不记录出生年份，提醒时不计算岁数"
+                            } else {
+                                "记录出生年份，提醒时显示岁数"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
 
                 if (type == EventType.YEARLY_LUNAR) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -257,7 +343,7 @@ fun EventEditorDialog(
                         )
                         OutlinedButton(onClick = { showLunarPicker = true }) {
                             Text(
-                                "农历 $lunarYear 年" +
+                                (if (ignoreYear) "" else "农历 $lunarYear 年") +
                                     "${LunarUtils.monthLabelOf(lunarMonth)}${LunarUtils.dayNameOf(lunarDay)}"
                             )
                         }
@@ -267,6 +353,7 @@ fun EventEditorDialog(
                             initialYear = lunarYear,
                             initialMonth = lunarMonth,
                             initialDay = lunarDay,
+                            showYear = !ignoreYear,
                             onDismiss = { showLunarPicker = false },
                             onConfirm = { y, m, d ->
                                 lunarYear = y
@@ -288,13 +375,20 @@ fun EventEditorDialog(
                                 context,
                                 { _, year, month, day ->
                                     date = LocalDate.of(year, month + 1, day)
+                                    lunarYear = LunarUtils.info(date).lunarYear
                                 },
                                 date.year,
                                 date.monthValue - 1,
                                 date.dayOfMonth
                             ).show()
                         }) {
-                            Text("${date.year}年${date.monthValue}月${date.dayOfMonth}日")
+                            Text(
+                                if (ignoreYear) {
+                                    "${date.monthValue}月${date.dayOfMonth}日"
+                                } else {
+                                    "${date.year}年${date.monthValue}月${date.dayOfMonth}日"
+                                }
+                            )
                         }
                     }
                 }
@@ -678,15 +772,49 @@ private fun AddAdvanceDialog(
     )
 }
 
+private const val LUNAR_YEAR_MIN = 1900
+private const val LUNAR_YEAR_MAX = 2100
+
+/**
+ * 解析紧凑农历日期：
+ * - [withYear] 为 true：8 位 YYYYMMDD，例如 "19971121" -> 1997年冬月廿一；按该年实际月天数校验。
+ * - [withYear] 为 false（忽略年份的生日）：仅 4 位 MMDD，例如 "1123" -> 冬月廿三（年份返回 0）。
+ * 只接受平月（01..12）；不带年份时无法判断当年大小月，按 1..30 校验。
+ */
+internal fun parseLunarCompactDate(input: String, withYear: Boolean = true): Triple<Int, Int, Int>? {
+    if (input.isEmpty() || !input.all { it.isDigit() }) return null
+    if (!withYear) {
+        if (input.length != 4) return null
+        val month = input.substring(0, 2).toInt()
+        val day = input.substring(2, 4).toInt()
+        if (month !in 1..12 || day !in 1..30) return null
+        return Triple(0, month, day)
+    }
+    if (input.length != 8) return null
+    val year = input.substring(0, 4).toInt()
+    val month = input.substring(4, 6).toInt()
+    val day = input.substring(6, 8).toInt()
+    if (year !in LUNAR_YEAR_MIN..LUNAR_YEAR_MAX || month !in 1..12 || day !in 1..30) return null
+    val solar = LunarUtils.solarFromLunar(year, month, day) ?: return null
+    val info = LunarUtils.info(solar)
+    return if (info.lunarYear == year && info.lunarMonth == month && info.lunarDay == day) {
+        Triple(year, month, day)
+    } else {
+        null
+    }
+}
+
 /**
  * 农历日期选择对话框：依次选择年、月份（正月~腊月，含闰正月~闰腊月）、日期（初一~三十）。
  * 月份值为负数表示闰月，与 [CalEvent] 存储约定一致。
+ * [showYear] 为 false（忽略年份的生日）时隐藏年份滚轮，只选月和日。
  */
 @Composable
 private fun LunarDatePickerDialog(
     initialYear: Int,
     initialMonth: Int,
     initialDay: Int,
+    showYear: Boolean = true,
     onDismiss: () -> Unit,
     onConfirm: (year: Int, month: Int, day: Int) -> Unit
 ) {
@@ -696,62 +824,110 @@ private fun LunarDatePickerDialog(
     val dayLabels = remember { (1..30).map { LunarUtils.dayNameOf(it) }.toTypedArray() }
 
     val initialMonthIndex = monthEntries.indexOf(initialMonth).let { if (it < 0) 0 else it }
-    var year by remember { mutableIntStateOf(initialYear.coerceIn(1900, 2100)) }
+    var year by remember { mutableIntStateOf(initialYear.coerceIn(LUNAR_YEAR_MIN, LUNAR_YEAR_MAX)) }
     var monthIndex by remember { mutableIntStateOf(initialMonthIndex) }
     var dayIndex by remember { mutableIntStateOf((initialDay - 1).coerceIn(0, 29)) }
+    var compactInput by remember { mutableStateOf("") }
+    val compactDigits = if (showYear) 8 else 4
+    val parsed = parseLunarCompactDate(compactInput, withYear = showYear)
+    LaunchedEffect(parsed) {
+        if (parsed != null) {
+            if (showYear) year = parsed.first
+            monthIndex = monthEntries.indexOf(parsed.second).coerceAtLeast(0)
+            dayIndex = parsed.third - 1
+        }
+    }
+    val sideWeight = if (showYear) 1f else 1.5f
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("选择农历日期") },
         text = {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        NumberPicker(ctx).apply {
-                            minValue = 1900
-                            maxValue = 2100
-                            value = initialYear.coerceIn(1900, 2100)
-                            wrapSelectorWheel = false
-                            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                            setOnValueChangedListener { _, _, newVal -> year = newVal }
-                        }
+            Column(Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = compactInput,
+                    onValueChange = { compactInput = it.filter { c -> c in '0'..'9' }.take(compactDigits) },
+                    label = { Text(if (showYear) "手动输入农历日期" else "手动输入农历月日") },
+                    placeholder = { Text(if (showYear) "如 19971121" else "如 1123") },
+                    supportingText = {
+                        Text(
+                            when {
+                                compactInput.isEmpty() ->
+                                    if (showYear) {
+                                        "8 位数字：年年年年月月日日，如 19971121 → 1997年冬月廿一"
+                                    } else {
+                                        "4 位数字：月月日日，如 1123 → 冬月廿三"
+                                    }
+                                parsed != null ->
+                                    if (showYear) {
+                                        "已识别：${parsed.first}年" +
+                                            "${LunarUtils.monthLabelOf(parsed.second)}${LunarUtils.dayNameOf(parsed.third)}"
+                                    } else {
+                                        "已识别：${LunarUtils.monthLabelOf(parsed.second)}${LunarUtils.dayNameOf(parsed.third)}"
+                                    }
+                                compactInput.length < compactDigits ->
+                                    "还需 ${compactDigits - compactInput.length} 位"
+                                else ->
+                                    if (showYear) "无效日期，请检查年份与农历月日"
+                                    else "无效日期，请检查农历月日"
+                            }
+                        )
                     },
-                    update = { it.value = year },
-                    modifier = Modifier.weight(1.3f)
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                AndroidView(
-                    factory = { ctx ->
-                        NumberPicker(ctx).apply {
-                            minValue = 0
-                            maxValue = monthLabels.size - 1
-                            displayedValues = monthLabels
-                            value = initialMonthIndex
-                            wrapSelectorWheel = false
-                            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                            setOnValueChangedListener { _, _, newVal -> monthIndex = newVal }
-                        }
-                    },
-                    update = { it.value = monthIndex },
-                    modifier = Modifier.weight(1f)
-                )
-                AndroidView(
-                    factory = { ctx ->
-                        NumberPicker(ctx).apply {
-                            minValue = 0
-                            maxValue = dayLabels.size - 1
-                            displayedValues = dayLabels
-                            value = (initialDay - 1).coerceIn(0, 29)
-                            wrapSelectorWheel = false
-                            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                            setOnValueChangedListener { _, _, newVal -> dayIndex = newVal }
-                        }
-                    },
-                    update = { it.value = dayIndex },
-                    modifier = Modifier.weight(1f)
-                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (showYear) {
+                        AndroidView(
+                            factory = { ctx ->
+                                NumberPicker(ctx).apply {
+                                    minValue = LUNAR_YEAR_MIN
+                                    maxValue = LUNAR_YEAR_MAX
+                                    value = initialYear.coerceIn(LUNAR_YEAR_MIN, LUNAR_YEAR_MAX)
+                                    wrapSelectorWheel = false
+                                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                                    setOnValueChangedListener { _, _, newVal -> year = newVal }
+                                }
+                            },
+                            update = { it.value = year },
+                            modifier = Modifier.weight(1.3f)
+                        )
+                    }
+                    AndroidView(
+                        factory = { ctx ->
+                            NumberPicker(ctx).apply {
+                                minValue = 0
+                                maxValue = monthLabels.size - 1
+                                displayedValues = monthLabels
+                                value = initialMonthIndex
+                                wrapSelectorWheel = false
+                                descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                                setOnValueChangedListener { _, _, newVal -> monthIndex = newVal }
+                            }
+                        },
+                        update = { it.value = monthIndex },
+                        modifier = Modifier.weight(sideWeight)
+                    )
+                    AndroidView(
+                        factory = { ctx ->
+                            NumberPicker(ctx).apply {
+                                minValue = 0
+                                maxValue = dayLabels.size - 1
+                                displayedValues = dayLabels
+                                value = (initialDay - 1).coerceIn(0, 29)
+                                wrapSelectorWheel = false
+                                descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                                setOnValueChangedListener { _, _, newVal -> dayIndex = newVal }
+                            }
+                        },
+                        update = { it.value = dayIndex },
+                        modifier = Modifier.weight(sideWeight)
+                    )
+                }
             }
         },
         confirmButton = {

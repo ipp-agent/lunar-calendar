@@ -334,8 +334,12 @@ object Occurrences {
      * 年度事件的候选年：从事件起始年（事件在该年首次发生）一直覆盖到 [from] 之后。
      * 农历年的公历日期可能落在下一年，所以上界取 from 年 + 1。
      */
-    private fun yearlyYears(event: CalEvent, from: ZonedDateTime): IntRange =
-        event.year..maxOf(event.year + 8, from.toLocalDate().year + 1)
+    private fun yearlyYears(event: CalEvent, from: ZonedDateTime): IntRange {
+        val currentYear = from.toLocalDate().year
+        // 忽略年份的生日没有起始年，只覆盖当前年前后，避免从 0 年起遍历上千年
+        val start = if (event.ignoreYear || event.year < 1900) currentYear - 1 else event.year
+        return start..maxOf(start + 8, currentYear + 1)
+    }
 
     private fun safeSolarDate(year: Int, month: Int, day: Int): LocalDate {
         val safeMonth = month.coerceIn(1, 12)

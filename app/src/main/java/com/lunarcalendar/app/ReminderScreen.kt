@@ -31,9 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -174,7 +172,7 @@ private fun ReminderList(
     val title = when (page) { 0 -> "日程"; 1 -> "生日"; else -> "纪念日" }
     val emptyHint = when (page) {
         0 -> "在“日历”页点右下角“新建”，添加一次性日程。"
-        1 -> "在“日历”页点右下角“新建”，选择阳历生日或农历生日。"
+        1 -> "在“日历”页点右下角“新建”，选择“生日”类型；可切换农历与是否忽略年份。"
         else -> "在“日历”页点右下角“新建”，选择“纪念日”类型，记录某个值得纪念的日子。"
     }
 

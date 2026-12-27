@@ -102,7 +102,9 @@ data class CalEvent(
     /** 自定义重复规则；仅对 [EventType.ONCE] 生效，null 表示不重复。 */
     val repeat: RepeatRule? = null,
     /** 结束时间（当天 0 点起的分钟数）；null 或 <= [timeMinutes] 表示不设时长。 */
-    val endTimeMinutes: Int? = null
+    val endTimeMinutes: Int? = null,
+    /** 生日忽略出生年份：为 true 时 [year] 置 0，且不再计算岁数。 */
+    val ignoreYear: Boolean = false
 ) {
     val timeText: String
         get() = formatMinutes(timeMinutes)
@@ -135,6 +137,7 @@ data class CalEvent(
         put("enabled", enabled)
         color?.let { put("color", it) }
         endTimeMinutes?.takeIf { it > timeMinutes }.let { if (it != null) put("end", it) }
+        if (ignoreYear) put("iy", true)
         repeat?.let { put("rep", JSONObject().put("u", it.unit.name).put("n", it.interval)) }
         if (advanceReminders.isNotEmpty()) {
             put("advance", JSONArray().apply {
@@ -183,29 +186,36 @@ data class CalEvent(
                 color = if (obj.has("color") && !obj.isNull("color")) obj.optInt("color") else null,
                 advanceReminders = advance,
                 repeat = repeat,
-                endTimeMinutes = end
+                endTimeMinutes = end,
+                ignoreYear = obj.optBoolean("iy", false)
             )
         }.getOrNull()
     }
 }
 
-/** 事件对应的阳历锚点日期（农历生日会转换成当年对应的阳历日期）。 */
-fun CalEvent.anchorDate(): LocalDate? = when (type) {
-    EventType.YEARLY_LUNAR -> LunarUtils.solarFromLunar(year, month, day)
-    else -> runCatching { LocalDate.of(year, month, day) }.getOrNull()
+/** 事件对应的阳历锚点日期（农历生日会转换成当年对应的阳历日期）；忽略年份的生日没有锚点。 */
+fun CalEvent.anchorDate(): LocalDate? {
+    if (ignoreYear || year < 1900) return null
+    return when (type) {
+        EventType.YEARLY_LUNAR -> LunarUtils.solarFromLunar(year, month, day)
+        else -> runCatching { LocalDate.of(year, month, day) }.getOrNull()
+    }
 }
 
-/** 到 [nextDate] 这次生日时满多少岁；农历生日先换算出公历出生日期。 */
+/** 到 [nextDate] 这次生日时满多少岁；忽略年份或农历生日先换算出公历出生日期。 */
 fun CalEvent.birthdayAge(nextDate: LocalDate): Int? {
-    if (year < 1900) return null
+    if (ignoreYear || year < 1900) return null
     val birthDate = anchorDate() ?: return null
     val age = nextDate.year - birthDate.year
     return if (age in 0..150) age else null
 }
 
-fun CalEvent.typeLabel(): String = when (type) {
-    EventType.ONCE -> "一次性日程"
-    EventType.YEARLY_SOLAR -> "每年 · 阳历"
-    EventType.YEARLY_LUNAR -> "每年 · 农历"
-    EventType.ANNIVERSARY -> "纪念日（每年重复）"
+fun CalEvent.typeLabel(): String {
+    val suffix = if (ignoreYear) "（忽略年份）" else ""
+    return when (type) {
+        EventType.ONCE -> "一次性日程"
+        EventType.YEARLY_SOLAR -> "每年 · 阳历$suffix"
+        EventType.YEARLY_LUNAR -> "每年 · 农历$suffix"
+        EventType.ANNIVERSARY -> "纪念日（每年重复）"
+    }
 }

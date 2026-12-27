@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -516,7 +517,7 @@ private fun AutoBackupCard(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "每次改动后自动保存到应用私有目录，保留最近 ${DataBackup.AUTO_KEEP} 份。备份只存本机；重要数据仍建议定期导出成文件。",
+                text = "每次改动后自动保存到应用私有目录，保留最近 ${DataBackup.AUTO_KEEP} 份。恢复时可选「合并恢复」或「全量回退」。备份只存本机；重要数据仍建议定期导出成文件。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -558,35 +559,71 @@ private fun AutoBackupCard(
         }
     }
 
-    confirmTarget?.let { target ->
+    val target = confirmTarget
+    if (target != null) {
+        fun restore(strategy: DataBackup.ImportStrategy) {
+            val data = DataBackup.readAutoBackup(context, target.fileName)
+            if (data != null) {
+                onSaveAll(
+                    DataBackup.applyImport(events, data.events, strategy),
+                    DataBackup.applyImportTodos(todos, data.todos, strategy)
+                )
+                Toast.makeText(
+                    context,
+                    if (strategy == DataBackup.ImportStrategy.MERGE) "已合并恢复（同一条覆盖，新条目追加）"
+                    else "已全量回退到该备份",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                Toast.makeText(context, "备份已损坏，无法恢复", Toast.LENGTH_LONG).show()
+            }
+            confirmTarget = null
+            backups = DataBackup.listAutoBackups(context)
+        }
+
         AlertDialog(
             onDismissRequest = { confirmTarget = null },
             title = { Text("恢复这份备份？") },
             text = {
-                Text(
-                    "将恢复 ${formatBackupTime(target.time)} 的备份" +
-                        "（${target.events} 条提醒、${target.todos} 条待办）。" +
-                        "按 id 合并：同一条覆盖，新条目追加。"
-                )
+                Column {
+                    Text(
+                        "将恢复 ${formatBackupTime(target.time)} 的备份" +
+                            "（${target.events} 条提醒、${target.todos} 条待办）。请选择恢复方式："
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "合并恢复：按 id 合并，同一条覆盖，新条目追加；备份之后新增或修改的内容会保留。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "全量回退：清空现有数据，只保留备份中的条目；备份之后新增或修改的内容将被删除。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             },
             confirmButton = {
-                Button(onClick = {
-                    val data = DataBackup.readAutoBackup(context, target.fileName)
-                    if (data != null) {
-                        onSaveAll(
-                            DataBackup.merge(events, data.events),
-                            DataBackup.mergeTodos(todos, data.todos)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = { restore(DataBackup.ImportStrategy.OVERWRITE) },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
                         )
-                        Toast.makeText(context, "已从备份恢复", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(context, "备份已损坏，无法恢复", Toast.LENGTH_LONG).show()
-                    }
-                    confirmTarget = null
-                    backups = DataBackup.listAutoBackups(context)
-                }) { Text("恢复") }
+                    ) { Text("全量回退") }
+                    Button(
+                        onClick = { restore(DataBackup.ImportStrategy.MERGE) },
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) { Text("合并恢复") }
+                }
             },
             dismissButton = {
-                OutlinedButton(onClick = { confirmTarget = null }) { Text("取消") }
+                TextButton(
+                    onClick = { confirmTarget = null },
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) { Text("取消") }
             }
         )
     }
